@@ -1,0 +1,74 @@
+package com.wallforge
+
+import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Request
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Response
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetPlayerLinkDetails_Request
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetPlayerLinkDetails_Response
+import `in`.dragonbra.javasteam.rpc.service.Player
+import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages
+import kotlinx.coroutines.*
+
+internal fun playerDetails(id: Long, response: CPlayer_GetPlayerLinkDetails_Response): Map<String, String>? {
+    val user = response.accountsList.singleOrNull { it.publicData.steamid == id }?.publicData ?: return null
+    val hash = user.shaDigestAvatar.toByteArray()
+    val avatar = if (hash.size == 20 && hash.any { it != 0.toByte() }) {
+        "https://avatars.steamstatic.com/${hash.toHexString()}_full.jpg"
+    } else ""
+    return mapOf("nickname" to user.personaName.trim(), "avatar" to avatar)
+}
+
+internal fun wallpaperOwnership(result: EResult, response: CPlayer_GetOwnedGames_Response): String = when {
+    result != EResult.OK -> "unknown"
+    response.gamesList.any { it.appid == APP_ID } -> "owned"
+    response.hasGameCount() && response.gameCount == 0 && response.gamesCount == 0 -> "notOwned"
+    else -> "unknown"
+}
+
+internal fun requireWallpaperEngineOwned(ownership: String?) {
+    if (ownership == "notOwned") throw UserFailure("请先拥有 Wallpaper Engine：壁纸引擎")
+}
+
+private suspend fun <T> profileQuery(timeout: Long = 12000, block: suspend () -> T): T? = try {
+    withTimeoutOrNull(timeout) { block() }
+} catch (_: Exception) {
+    // A JavaSteam job timeout can cancel just its own future. Preserve parent cancellation.
+    currentCoroutineContext().ensureActive()
+    null
+}
+
+internal suspend fun SteamSession.workshopAuthors(ids: Set<Long>): Map<String, String> {
+    if (ids.isEmpty()) return emptyMap()
+    return profileQuery(1000) {
+        val player = client.getHandler<SteamUnifiedMessages>()!!.createService<Player>()
+        val request = CPlayer_GetPlayerLinkDetails_Request.newBuilder().addAllSteamids(ids).build()
+        val response = player.getPlayerLinkDetails(request).await()
+        if (response.result != EResult.OK) return@profileQuery null
+        response.body.accountsList.map { it.publicData }
+            .filter { it.steamid in ids && it.personaName.isNotBlank() }
+            .associate { it.steamid.toString() to it.personaName.trim() }
+    }.orEmpty()
+}
+
+internal suspend fun SteamSession.readProfile(): Map<String, String> = coroutineScope {
+    val id = client.steamID?.convertToUInt64() ?: return@coroutineScope emptyMap()
+    val player = profileQuery { client.getHandler<SteamUnifiedMessages>()!!.createService<Player>() }
+        ?: return@coroutineScope emptyMap()
+    val details = async {
+        profileQuery {
+            val request = CPlayer_GetPlayerLinkDetails_Request.newBuilder().addSteamids(id).build()
+            val response = player.getPlayerLinkDetails(request).await()
+            if (response.result == EResult.OK) playerDetails(id, response.body.build()) else null
+        }
+    }
+    val ownership = profileQuery {
+        val request = CPlayer_GetOwnedGames_Request.newBuilder().setSteamid(id)
+            .addAppidsFilter(APP_ID).setSkipUnvettedApps(false).build()
+        val response = player.getOwnedGames(request).await()
+        wallpaperOwnership(response.result, response.body.build())
+    }
+    details.await().orEmpty() + mapOf(
+        "steamId" to id.toString(),
+        "ownership" to (ownership ?: "unknown"),
+    )
+}

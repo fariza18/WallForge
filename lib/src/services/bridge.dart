@@ -1,0 +1,417 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'app_log.dart';
+import 'image_cache.dart';
+
+const channel = MethodChannel('com.wallforge/app.v1');
+final snapshot = ValueNotifier<Map>(const {});
+final libraryRevision = ValueNotifier<int>(0);
+
+bool wallpaperEngineNotOwned(Map state) =>
+    (state['profile'] as Map?)?['ownership'] == 'notOwned';
+
+enum VideoWallpaperScaling {
+  crop('crop', '铺满裁剪'),
+  fit('fit', '完整显示');
+
+  const VideoWallpaperScaling(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static VideoWallpaperScaling fromWire(Object? value) =>
+      value == 'fit' ? VideoWallpaperScaling.fit : VideoWallpaperScaling.crop;
+}
+
+class VideoWallpaperState {
+  const VideoWallpaperState({
+    this.id = '',
+    this.path = '',
+    this.scaling = VideoWallpaperScaling.crop,
+    this.muted = true,
+    this.cropX = 0.5,
+    this.cropY = 0.5,
+    this.rotation = 0,
+    this.active = false,
+    this.activeType = '',
+  });
+
+  final String id;
+  final String path;
+  final VideoWallpaperScaling scaling;
+  final bool muted;
+  final double cropX;
+  final double cropY;
+  final int rotation;
+  final bool active;
+  final String activeType;
+
+  factory VideoWallpaperState.fromMap(Map<Object?, Object?> values) =>
+      VideoWallpaperState(
+        id: values['id'] as String? ?? '',
+        path: values['path'] as String? ?? '',
+        scaling: VideoWallpaperScaling.fromWire(values['scaling']),
+        muted: values['muted'] as bool? ?? true,
+        cropX: (values['cropX'] as num?)?.toDouble().clamp(0, 1) ?? 0.5,
+        cropY: (values['cropY'] as num?)?.toDouble().clamp(0, 1) ?? 0.5,
+        rotation: _rotation(values['rotation']),
+        active: values['active'] as bool? ?? false,
+        activeType: values['activeType'] as String? ?? '',
+      );
+}
+
+Future<VideoWallpaperState> getVideoWallpaper() async {
+  final values = await channel.invokeMapMethod<String, Object?>(
+    'wallpaperVideoGet',
+  );
+  return VideoWallpaperState.fromMap(values ?? const {});
+}
+
+Future<bool> setVideoWallpaper({
+  required String id,
+  required String path,
+  required VideoWallpaperScaling scaling,
+  required bool muted,
+  required double cropX,
+  required double cropY,
+  required bool openPicker,
+  int rotation = 0,
+}) async =>
+    await channel.invokeMethod<bool>('wallpaperVideoSet', {
+      'id': id,
+      'path': path,
+      'scaling': scaling.wireName,
+      'muted': muted,
+      'cropX': cropX,
+      'cropY': cropY,
+      'openPicker': openPicker,
+      'rotation': _rotation(rotation),
+    }) ??
+    false;
+
+Future<void> updateVideoWallpaper({
+  VideoWallpaperScaling? scaling,
+  bool? muted,
+  double? cropX,
+  double? cropY,
+  int? rotation,
+}) {
+  final arguments = <String, Object?>{};
+  final mode = scaling?.wireName;
+  if (mode != null) arguments['scaling'] = mode;
+  if (muted != null) arguments['muted'] = muted;
+  if (cropX != null) arguments['cropX'] = cropX;
+  if (cropY != null) arguments['cropY'] = cropY;
+  if (rotation != null) arguments['rotation'] = _rotation(rotation);
+  return channel.invokeMethod<void>('wallpaperVideoUpdate', arguments);
+}
+
+int _rotation(Object? value) {
+  final angle = value is num ? value.toInt() : 0;
+  return angle == 90 || angle == 180 || angle == 270 ? angle : 0;
+}
+
+Future<Map<Object?, Object?>> sceneWallpaperInfo(String id) async =>
+    await channel.invokeMapMethod<Object?, Object?>('sceneWallpaperInfo', {
+      'id': id,
+    }) ??
+    const {};
+
+Future<Map<Object?, Object?>> exportSceneWallpaper(String id) async =>
+    await channel.invokeMapMethod<Object?, Object?>('sceneWallpaperExport', {
+      'id': id,
+    }) ??
+    const {};
+
+Future<void> shareSceneWallpaper(String id) =>
+    channel.invokeMethod<void>('sceneWallpaperShare', {'id': id});
+
+Future<void> openSceneWallpaperEngine() =>
+    channel.invokeMethod<void>('sceneWallpaperOpenWe');
+
+void startBridge() {
+  const EventChannel(
+    'com.wallforge/events.v1',
+  ).receiveBroadcastStream().listen((event) {
+    final previous = snapshot.value;
+    snapshot.value = event as Map;
+    if ((event['libraryRevision'] ?? 0) != (previous['libraryRevision'] ?? 0)) {
+      libraryRevision.value++;
+    }
+  });
+}
+
+Future<bool> command(BuildContext context, String name, [Map? args]) async {
+  try {
+    await channel.invokeMethod<void>(name, args);
+    return true;
+  } on PlatformException catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message ?? '操作失败')));
+    }
+    return false;
+  }
+}
+
+Future<void> account(BuildContext context) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) => const AccountPanel(),
+);
+
+class SteamAvatar extends StatelessWidget {
+  const SteamAvatar(this.state, {super.key, this.size = 30});
+  final Map state;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = state['auth'] == 'ready';
+    final url = state['profile']?['avatar'] as String?;
+    final fallback = Icon(
+      Icons.account_circle_outlined,
+      size: size,
+      color: ready ? Theme.of(context).colorScheme.primary : null,
+    );
+    if (url == null || url.isEmpty) return fallback;
+    return ClipOval(
+      child: CachedNetworkImage(
+        key: ValueKey((url, state['profileLoading'])),
+        imageUrl: url,
+        cacheManager: workshopImageCache,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, error) {
+          logEvent(LogEvent.avatar, error: error);
+          return fallback;
+        },
+        imageBuilder: (_, image) =>
+            Image(image: image, fit: BoxFit.cover, semanticLabel: 'Steam 头像'),
+      ),
+    );
+  }
+}
+
+class _SteamProfile extends StatelessWidget {
+  const _SteamProfile(this.state);
+  final Map state;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final profile = state['profile'] as Map?;
+    final name = profile?['nickname'] as String? ?? '';
+    final loading = state['profileLoading'] == true;
+    final status = switch (profile?['ownership']) {
+      'owned' => '已拥有',
+      'notOwned' => '未拥有',
+      _ => loading ? '查询中…' : '暂时无法确认',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        Row(
+          spacing: 12,
+          children: [
+            SteamAvatar(state, size: 48),
+            Expanded(
+              child: Text(
+                name.isNotEmpty
+                    ? name
+                    : loading
+                    ? '读取中…'
+                    : '昵称暂不可用',
+                style: theme.textTheme.titleMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              tooltip: '刷新账号资料',
+              onPressed: loading
+                  ? null
+                  : () => command(context, 'refreshProfile'),
+              icon: loading
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh_rounded),
+            ),
+          ],
+        ),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            const Text('Wallpaper Engine：壁纸引擎'),
+            Text(
+              status,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: profile?['ownership'] == 'owned'
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        if (profile?['ownership'] == 'notOwned')
+          Text(
+            '未拥有 Wallpaper Engine：壁纸引擎，无法下载创意工坊作品。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class AccountPanel extends StatefulWidget {
+  const AccountPanel({super.key});
+  @override
+  State<AccountPanel> createState() => _AccountPanelState();
+}
+
+class _AccountPanelState extends State<AccountPanel> {
+  final name = TextEditingController(),
+      password = TextEditingController(),
+      code = TextEditingController();
+  @override
+  void dispose() {
+    name.dispose();
+    password.dispose();
+    code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: snapshot,
+    builder: (context, s, _) {
+      final state = s['auth'] ?? 'idle';
+      return SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          22,
+          20,
+          22,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      state == 'ready'
+                          ? 'Steam 已登录'
+                          : s['remembered'] == true
+                          ? '已记住账号'
+                          : '登录 Steam',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              if ((s['hint'] ?? '').isNotEmpty) Text(s['hint']),
+              if (state == 'ready') _SteamProfile(s),
+              if (state != 'ready' && wallpaperEngineNotOwned(s))
+                const Text('未拥有 Wallpaper Engine：壁纸引擎，无法下载创意工坊作品。'),
+              if (state == 'retry') ...[
+                FilledButton.icon(
+                  onPressed: () => command(context, 'reconnect'),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重新连接 Steam'),
+                ),
+                TextButton(
+                  onPressed: () => command(context, 'logout'),
+                  child: const Text('忘记登录并返回'),
+                ),
+              ] else if (state == 'idle' || state == 'error') ...[
+                TextField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Steam 账号'),
+                ),
+                TextField(
+                  controller: password,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: '密码'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    command(context, 'login', {
+                      'username': name.text.trim(),
+                      'password': password.text,
+                    });
+                    password.clear();
+                  },
+                  child: const Text('登录'),
+                ),
+                TextButton.icon(
+                  onPressed: () => command(context, 'login'),
+                  icon: const Icon(Icons.qr_code),
+                  label: const Text('用 Steam 手机应用扫码'),
+                ),
+              ] else ...[
+                if (state == 'qr')
+                  Center(
+                    child: QrImageView(
+                      data: s['qr'],
+                      size: 224,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                if (state == 'code') ...[
+                  TextField(
+                    controller: code,
+                    autofocus: true,
+                    decoration: const InputDecoration(labelText: 'Steam 令牌验证码'),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      command(context, 'guard', {'code': code.text.trim()});
+                      code.clear();
+                    },
+                    child: const Text('提交验证码'),
+                  ),
+                ],
+                if (state == 'connecting' || state == 'confirm')
+                  const LinearProgressIndicator(),
+                if (state == 'ready')
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('完成'),
+                  ),
+                TextButton(
+                  onPressed: () => command(
+                    context,
+                    state == 'ready' ? 'logout' : 'cancelLogin',
+                  ),
+                  child: Text(state == 'ready' ? '退出登录' : '取消登录'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}

@@ -1,0 +1,211 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:material_ui/material_ui.dart';
+
+import 'services/image_cache.dart';
+import 'models/workshop_item.dart';
+import 'services/bridge.dart';
+import 'services/app_log.dart';
+import 'services/workshop_repository.dart';
+
+Future<File?> workshopPreviewFile(String url) async {
+  if (Uri.tryParse(url)?.scheme != 'https') return null;
+  try {
+    final manager = workshopImageCache;
+    final preview = workshopPreviewUrl(url);
+    final useOriginal = preview == url || prefersOriginalPreview(url);
+    for (final target in [if (!useOriginal) preview, url]) {
+      final cached = await manager.getFileFromCache(target);
+      if (cached == null) continue;
+      try {
+        final file = await _validated(cached.file);
+        if (file != null) return file;
+      } catch (error) {
+        await discardPreview(target);
+      }
+    }
+
+    Future<File?> download(String target) async {
+      final file = await manager.getSingleFile(target, key: target);
+      try {
+        return await _validated(file);
+      } catch (_) {
+        await discardPreview(target);
+        rethrow;
+      }
+    }
+
+    if (!useOriginal) {
+      try {
+        return await download(preview);
+      } catch (error) {
+        if (isPreviewNetworkError(error)) rethrow;
+        rememberOriginalPreview(url);
+      }
+    }
+    try {
+      return await download(url);
+    } catch (error) {
+      if (!isPreviewNetworkError(error)) clearOriginalPreview(url);
+      rethrow;
+    }
+  } catch (error) {
+    logEvent(LogEvent.thumbnail, error: error);
+    return null;
+  }
+}
+
+Future<File?> _validated(File file) async {
+  if (await file.length() > (16 << 20)) return null;
+  final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+  final codec = await ui.instantiateImageCodecWithSize(
+    buffer,
+    getTargetSize: (width, height) {
+      if (width >= height && width > 160) {
+        return const ui.TargetImageSize(width: 160);
+      }
+      if (height > 160) return const ui.TargetImageSize(height: 160);
+      return const ui.TargetImageSize();
+    },
+  );
+  try {
+    final frame = await codec.getNextFrame();
+    frame.image.dispose();
+    return file;
+  } finally {
+    codec.dispose();
+  }
+}
+
+Future<String?> backfillCover(
+  String id, {
+  String previewUrl = '',
+  Future<Map<String, String>> Function(List<String>) lookup =
+      WorkshopRepository.previewUrls,
+}) async {
+  try {
+    final url = previewUrl.isNotEmpty
+        ? previewUrl
+        : (await logOperation(LogEvent.lookup, () => lookup([id])))[id] ?? '';
+    if (url.isEmpty) return null;
+    final file = await workshopPreviewFile(url);
+    if (file == null) return null;
+    return await channel.invokeMethod<String>('saveVideoCover', {
+      'id': id,
+      'path': file.path,
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+class VideoCovers {
+  VideoCovers(this.rows, {this.lookup = WorkshopRepository.previewUrls});
+  final List<Map> rows;
+  final Future<Map<String, String>> Function(List<String>) lookup;
+  final _lookups = <int, Future<Map<String, String>>>{};
+  final _covers = <String, Future<String?>>{};
+
+  bool needsPreview(int index) {
+    final path = rows[index]['cover'] as String?;
+    return path == '';
+  }
+
+  Future<String?>? pending(int index) {
+    if (!needsPreview(index)) return null;
+    return repair(index);
+  }
+
+  Future<String?> repair(int index) {
+    final id = rows[index]['id'] as String;
+    return _covers.putIfAbsent(id, () => _backfill(index, id));
+  }
+
+  Future<String?> _backfill(int index, String id) async {
+    const size = 20;
+    final start = index ~/ size * size;
+    try {
+      final urls = await _lookups.putIfAbsent(start, () {
+        final ids = <String>[
+          for (var i = start; i < rows.length && i < start + size; i++)
+            if (needsPreview(i)) rows[i]['id'] as String,
+        ];
+        return logOperation(LogEvent.lookup, () => lookup(ids));
+      });
+      final file = await workshopPreviewFile(urls[id] ?? '');
+      if (file == null) return null;
+      final saved = await channel.invokeMethod<String>('saveVideoCover', {
+        'id': id,
+        'path': file.path,
+      });
+      if (saved != null && saved.isNotEmpty && index < rows.length) {
+        rows[index]['cover'] = saved;
+      }
+      return saved;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class VideoCover extends StatelessWidget {
+  const VideoCover(this.covers, this.index, {super.key});
+  final VideoCovers covers;
+  final int index;
+
+  Widget image(BuildContext context, String? path) {
+    final colors = Theme.of(context).colorScheme;
+    final fallback = ColoredBox(
+      color: colors.surfaceContainerHigh,
+      child: Icon(Icons.image_outlined, color: colors.onSurfaceVariant),
+    );
+    if (path == null || path.isEmpty) return fallback;
+    return Image(
+      image: ResizeImage(
+        FileImage(File(path)),
+        width: 192,
+        height: 192,
+        policy: ResizeImagePolicy.fit,
+      ),
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+      errorBuilder: (_, error, _) {
+        logEvent(LogEvent.localCover, error: error);
+        return fallback;
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final path = covers.rows[index]['cover'] as String?;
+    return SizedBox(
+      width: 64,
+      height: 48,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: !covers.needsPreview(index)
+            ? image(context, path)
+            : FutureBuilder<String?>(
+                key: ValueKey(covers.rows[index]['id']),
+                future: covers.repair(index),
+                builder: (context, result) {
+                  if (result.connectionState == ConnectionState.waiting) {
+                    return ColoredBox(
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      child: const Center(
+                        child: SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    );
+                  }
+                  return image(context, result.data ?? path);
+                },
+              ),
+      ),
+    );
+  }
+}

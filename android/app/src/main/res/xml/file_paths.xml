@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="videos" path="videos/" />
+    <external-files-path name="external_videos" path="videos/" />
+    <external-files-path name="localized_videos" path="视频/" />
+    <external-files-path name="scenes" path="scenes/" />
+    <external-files-path name="localized_scenes" path="场景/" />
+    <external-files-path name="localized_web" path="网页/" />
+    <cache-path name="log_export" path="log-export/" />
+</paths>

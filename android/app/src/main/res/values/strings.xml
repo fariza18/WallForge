@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wallpaper_name">轻幕壁纸</string>
+    <string name="wallpaper_description">播放轻幕中已选择的视频或网页壁纸</string>
+    <string name="web_wallpaper_name">轻幕媒体联动</string>
+</resources>

@@ -1,0 +1,415 @@
+package com.wallforge
+
+import android.content.Context
+import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.os.Build
+import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
+import `in`.dragonbra.javasteam.util.log.LogManager
+import java.security.GeneralSecurityException
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.*
+
+class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
+    private var listener: EventChannel.EventSink? = null
+    private val videoWallpaper by lazy(LazyThreadSafetyMode.NONE) {
+        VideoWallpaperController(applicationContext, this, wallpaperPicker)
+    }
+    private val sceneWallpaper by lazy(LazyThreadSafetyMode.NONE) {
+        SceneWallpaperController(applicationContext, this)
+    }
+    private val webWallpaper by lazy { WebWallpaperController(applicationContext, this, wallpaperPicker) }
+    private val queries = mutableMapOf<Int, Job>()
+    private var folderPicker: MethodChannel.Result? = null
+    private val folderRequest = 4319
+    private var webPreviewResult: MethodChannel.Result? = null
+    private val webPreviewRequest = 4320
+    private var webPreviewDraft: Map<String, Any> = emptyMap()
+    private val movie by lazy { MovieWindow(this) }
+    private val wallpaperPicker by lazy { LiveWallpaperPicker(this, applicationContext) }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) movie.focus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        wallpaperPicker.onHostResumed()
+    }
+
+    override fun onPause() {
+        wallpaperPicker.onHostPaused()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        wallpaperPicker.cancelPending()
+        wallpaperPicker.destroy()
+        super.onDestroy()
+    }
+
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        AppLog.initialize(applicationContext)
+        val messenger = engine.dartExecutor.binaryMessenger
+        EventChannel(messenger,"com.wallforge/events.v1").setStreamHandler(this)
+        MethodChannel(messenger,"com.wallforge/app.v1").setMethodCallHandler(::handle)
+        MethodChannel(messenger, "com.wallforge/log.v1").setMethodCallHandler { call, result ->
+            if (call.method == "export" || call.method == "share") {
+                LogExportController(applicationContext, this).handle(call, result)
+            } else {
+                AppLog.handle(call, result)
+            }
+        }
+        RuntimeState.restore(applicationContext)
+        RuntimeState.scope.launch(Dispatchers.IO) {
+            runCatching { DownloadFolder(applicationContext).restore() }
+                .onFailure { AppLog.record(Event.FOLDER, it) }
+        }
+    }
+    override fun onStart() {
+        super.onStart()
+        AppLog.record(Event.FOREGROUND)
+    }
+    override fun onStop() {
+        AppLog.record(Event.BACKGROUND)
+        super.onStop()
+    }
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+        listener = events
+        RuntimeState.sink = events
+        RuntimeState.emit()
+    }
+    override fun onCancel(arguments: Any?) {
+        if(RuntimeState.sink === listener) RuntimeState.sink = null
+        listener = null
+    }
+    override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        onCancel(null)
+        queries.values.toList().forEach { it.cancel() }
+        wallpaperPicker.cancelPending()
+        folderPicker?.success(false)
+        folderPicker = null
+        webPreviewResult?.success(webPreviewDraft + ("applied" to false))
+        webPreviewResult = null
+        webPreviewDraft = emptyMap()
+        super.cleanUpFlutterEngine(engine)
+    }
+
+    @Deprecated("FlutterActivity uses onActivityResult for external results")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (wallpaperPicker.onActivityResult(requestCode, resultCode)) return
+        if (requestCode == webPreviewRequest) {
+            val result = webPreviewResult ?: return
+            webPreviewResult = null
+            val draft = if (data != null && data.hasExtra("rotation")) previewDraft(data) else webPreviewDraft
+            result.success(draft +
+                ("applied" to (resultCode == RESULT_OK && data?.getBooleanExtra("applied", false) == true)))
+            webPreviewDraft = emptyMap()
+            return
+        }
+        if (requestCode != folderRequest) return
+        val result = folderPicker ?: return
+        val tree = data?.data?.takeIf { resultCode == RESULT_OK }
+        if (tree == null) {
+            folderPicker = null
+            result.success(false)
+            return
+        }
+        RuntimeState.scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { DownloadFolder(applicationContext).select(tree) }
+                AppLog.record(Event.CHOOSE_FOLDER)
+                null
+            } catch (e: Exception) {
+                AppLog.record(Event.CHOOSE_FOLDER, e)
+                (e as? UserFailure)?.message ?: "无法设置下载文件夹"
+            }
+            if (folderPicker !== result) return@launch
+            folderPicker = null
+            if (error == null) result.success(true) else result.error("FAILED", error, null)
+        }
+    }
+
+    private fun previewDraft(intent: Intent): Map<String, Any> = mapOf(
+        "rotation" to intent.getIntExtra("rotation", 0),
+        "frameMode" to (intent.getStringExtra("frameMode") ?: "adaptive"),
+        "zoom" to intent.getDoubleExtra("zoom", 1.0),
+        "panX" to intent.getDoubleExtra("panX", .5),
+        "panY" to intent.getDoubleExtra("panY", .5),
+        "networkMode" to (intent.getStringExtra("networkMode") ?: "off"),
+    )
+
+    @Suppress("DEPRECATION")
+    private fun chooseFolder(result: MethodChannel.Result) {
+        if (RuntimeState.busy) throw UserFailure("请先完成或取消当前下载")
+        if (folderPicker != null) return result.success(false)
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                DownloadFolder.grantFlags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            ), folderRequest)
+            folderPicker = result
+        } catch (_: ActivityNotFoundException) {
+            throw UserFailure("系统文件夹选择器不可用")
+        }
+    }
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        val app = applicationContext
+        val runtime = RuntimeState
+        runtime.scope.launch {
+            val started = System.nanoTime()
+            try {
+                if (call.method == "webWallpaperPreview") {
+                    if (webPreviewResult != null) {
+                        result.success(null)
+                        return@launch
+                    }
+                    val intent = webWallpaper.previewIntent(call)
+                    webPreviewDraft = previewDraft(intent)
+                    webPreviewResult = result
+                    try {
+                        startActivityForResult(intent, webPreviewRequest)
+                    } catch (error: Exception) {
+                        webPreviewResult = null
+                        webPreviewDraft = emptyMap()
+                        throw error
+                    }
+                    return@launch
+                }
+                val value: Any? = when(call.method) {
+                    "appVersion" -> "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    "library" -> withContext(Dispatchers.IO) {
+                        mergeLibraryEntries(
+                            VideoLibrary(app).orderedEntries(),
+                            SceneLibrary(app).orderedEntries(),
+                            WebLibrary(app).orderedEntries(),
+                        )
+                    }
+                    "deleteItem" -> runtime.deleteItem(
+                        app,
+                        call.argument<String>("type").orEmpty(),
+                        call.argument<String>("id").orEmpty(),
+                        call.argument<String>("path").orEmpty(),
+                    )
+                    "webWallpaperGet", "webWallpaperPropsGet", "webWallpaperPropsSet",
+                    "webWallpaperSet", "webWallpaperUpdate",
+                    "webWallpaperOpenNotificationAccess" -> webWallpaper.handle(call)
+                    "wallpaperVideoGet" -> videoWallpaper.get()
+                    "wallpaperVideoSet" -> videoWallpaper.set(call)
+                    "wallpaperVideoUpdate" -> videoWallpaper.update(call)
+                    "sceneWallpaperInfo" -> withContext(Dispatchers.IO) {
+                        sceneWallpaper.info(call.argument<String>("id").orEmpty())
+                    }
+                    "sceneWallpaperExport" -> withContext(Dispatchers.IO) {
+                        sceneWallpaper.export(call.argument<String>("id").orEmpty())
+                    }
+                    "sceneWallpaperShare" -> sceneWallpaper.share(call.argument<String>("id").orEmpty())
+                    "sceneWallpaperOpenWe" -> sceneWallpaper.openWe()
+                    "saveVideoCover", "downloadCover" -> {
+                        val id = call.argument<String>("id").orEmpty()
+                        val path = call.argument<String>("path").orEmpty()
+                        if (call.method == "downloadCover" && runtime.queue.attachCover(id, path)) null
+                        else withContext(Dispatchers.IO) { VideoLibrary(app).saveCover(id, path) }
+                    }
+                    "downloadFolderGet" -> withContext(Dispatchers.IO) { DownloadFolder(app).name() }
+                    "downloadFolderChoose" -> return@launch chooseFolder(result)
+                    "downloadFolderReset" -> {
+                        if (runtime.busy || folderPicker != null) throw UserFailure("请先结束当前操作")
+                        withContext(Dispatchers.IO) { DownloadFolder(app).reset() }
+                    }
+                    "deleteVideo" -> runtime.deleteItem(
+                        app, "video", call.argument<String>("id").orEmpty(),
+                        call.argument<String>("path").orEmpty(),
+                    )
+                    "appearanceGet" -> app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+                        .getString("mode", "system")
+                    "appearanceSet" -> {
+                        val mode = call.argument<String>("mode")
+                        if (mode !in setOf("system", "light", "dark")) throw UserFailure("外观模式无效")
+                        app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+                            .edit().putString("mode", mode).apply()
+                        Unit
+                    }
+                    "filtersGet" -> {
+                        val prefs = app.getSharedPreferences("browse_filters", Context.MODE_PRIVATE)
+                        mapOf("selected" to prefs.getStringSet("selected", null)?.toList(),
+                            "mobileOnly" to prefs.getBoolean("mobileOnly", false), "sort" to prefs.getString("sort", null))
+                    }
+                    "filtersSet" -> {
+                        app.getSharedPreferences("browse_filters", Context.MODE_PRIVATE).edit()
+                            .putStringSet("selected", call.argument<List<String>>("selected")?.toSet())
+                            .putBoolean("mobileOnly", call.argument<Boolean>("mobileOnly") == true)
+                            .putString("sort", call.argument<String>("sort")).apply()
+                        Unit
+                    }
+                    "layoutGet" -> {
+                        val prefs = app.getSharedPreferences("browse_layout", Context.MODE_PRIVATE)
+                        mapOf(
+                            "orientation" to (prefs.getString("orientation", "system") ?: "system"),
+                            "portraitColumns" to prefs.getInt("portrait_columns", 3),
+                            "landscapeColumns" to prefs.getInt("landscape_columns", 4),
+                        )
+                    }
+                    "layoutSet" -> {
+                        val orientation = call.argument<String>("orientation")
+                        val columns = call.argument<Int>("portraitColumns")
+                        val landscapeColumns = call.argument<Int>("landscapeColumns") ?: 4
+                        if (orientation !in setOf("system", "portrait", "landscape")) {
+                            throw UserFailure("屏幕方向设置无效")
+                        }
+                        if (columns !in setOf(2, 3, 4)) {
+                            throw UserFailure("竖屏列数设置无效")
+                        }
+                        if (landscapeColumns !in setOf(2, 3, 4, 5, 6)) {
+                            throw UserFailure("横屏列数设置无效")
+                        }
+                        app.getSharedPreferences("browse_layout", Context.MODE_PRIVATE)
+                            .edit()
+                            .putString("orientation", orientation)
+                            .putInt("portrait_columns", columns!!)
+                            .putInt("landscape_columns", landscapeColumns)
+                            .apply()
+                        Unit
+                    }
+                    "workshopAuthor" -> {
+                        val author = call.argument<String>("id")?.toLongOrNull()
+                        val client = runtime.session?.takeIf { it.ready }
+                        if (author == null || client == null) null else withContext(Dispatchers.IO) {
+                            client.workshopAuthors(setOf(author))[author.toString()]
+                        }
+                    }
+                    "cancelWorkshopQuery" -> {
+                        queries[call.argument<Int>("requestId")]?.cancel()
+                    }
+                    "workshopQuery" -> {
+                        val id = call.argument<Int>("requestId")!!
+                        queries[id] = coroutineContext.job
+                        try {
+                            queryWorkshop(call)
+                        } finally {
+                            queries.remove(id, coroutineContext.job)
+                        }
+                    }
+                    "login", "reconnect" -> {
+                        if (runtime.busy) throw UserFailure("请先完成或取消当前下载")
+                        if (call.method == "reconnect") runtime.login(app, null, null, true)
+                        else runtime.login(app,call.argument("username"),call.argument("password"))
+                    }
+                    "logout" -> runtime.logout(app)
+                    "refreshProfile" -> runtime.refreshProfile(app)
+                    "cancelLogin" -> runtime.cancelLogin()
+                    "guard" -> {
+                        val code = call.argument<String>("code").orEmpty()
+                        if(code.isBlank() || runtime.session?.guard(code) != true) throw UserFailure("请检查验证码或重新登录")
+                        Unit
+                    }
+                    "download" -> {
+                        runtime.awaitRestoration()
+                        requireWallpaperEngineOwned(runtime.wallpaperEngineOwnership)
+                        if (folderPicker != null) throw UserFailure("请先完成文件夹选择")
+                        val rows = call.argument<List<Map<String, Any?>>>("items").orEmpty()
+                        val tasks = rows.map { row ->
+                            val id = row["id"] as? String ?: ""
+                            if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
+                            val title = (row["title"] as? String).orEmpty().take(250).ifBlank { "工坊 $id" }
+                            val type = DownloadType.parse(row["type"] as? String)
+                            if (type == DownloadType.WEB) {
+                                val rowTags = row["tags"] as? List<*>
+                                if (rowTags != null) {
+                                    val features = webWallpaperCapabilities(rowTags.filterIsInstance<String>())
+                                    WebWallpaperStore(app).setCapabilities(id, features.parallax, features.audio)
+                                }
+                            }
+                            DownloadTask(
+                                id,
+                                title,
+                                (row["estimate"] as? Number)?.toLong() ?: 0,
+                                (row["resolution"] as? String)?.take(32),
+                                type,
+                            )
+                        }
+                        if (tasks.isEmpty()) throw UserFailure("请选择作品")
+                        val start = !runtime.busy
+                        val count = if (call.argument<Boolean>("resume") == true) runtime.queue.resume(tasks.single().id)
+                            else runtime.queue.enqueue(tasks)
+                        if (start && count > 0) {
+                            try {
+                                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0)
+                                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+                                app.startForegroundService(Intent(app, DownloadService::class.java))
+                            } catch (e: Exception) {
+                                runtime.queue.stop()
+                                runtime.emit()
+                                throw UserFailure("无法启动下载，请回到轻幕点继续下载")
+                            }
+                        }
+                        val saved = runtime.persistence.saved()
+                        runtime.emit()
+                        if (!saved) throw UserFailure("队列仅本次有效，请检查剩余空间")
+                        count
+                    }
+                    "cancel" -> {
+                        runtime.cancel(app, call.argument<String>("id").orEmpty())?.join()
+                        if (!runtime.persistence.saved()) throw UserFailure("队列未能保存，请检查剩余空间")
+                        Unit
+                    }
+                    "movieFullscreen" -> movie.fullscreen(call.arguments == true)
+                    "movieLevel" -> movie.level(call.argument<Boolean>("light") == true, call.argument("value"))
+                    "playExternal" -> {
+                        val path = call.argument<String>("path") ?: throw UserFailure("视频路径无效")
+                        val (uri, mime) = withContext(Dispatchers.IO) { VideoLibrary(app).share(app, path) }
+                        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        try {
+                            startActivity(Intent.createChooser(view,"选择视频播放器").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (_: ActivityNotFoundException) {
+                            throw UserFailure("手机上没有可用的视频播放器")
+                        }
+                        Unit
+                    }
+                    else -> return@launch result.notImplemented()
+                }
+                AppLog.operation(call.method, started, value)
+                result.success(if(value == Unit) null else value)
+            } catch(e: Exception) {
+                if (call.method == "workshopQuery" && !isActive) return@launch result.success(null)
+                AppLog.operation(call.method, started, error = e)
+                result.error(
+                    if (call.method == "workshopQuery" && e is SteamLinkLost) "WORKSHOP_NETWORK" else "FAILED",
+                    (e as? UserFailure)?.message ?: "操作失败，请检查网络后重试",
+                    null,
+                )
+            }
+        }
+    }
+
+    private suspend fun queryWorkshop(call: MethodCall): Map<String, Any> {
+        val request = workshopQuery(
+            call.argument<String>("query").orEmpty(), call.argument<Int>("page")!!,
+            call.argument<String>("sort").orEmpty(), call.argument("days"),
+            call.argument<List<String>>("required").orEmpty(), call.argument<List<String>>("excluded").orEmpty(),
+            call.argument<Boolean>("mobileOnly") == true,
+        )
+        val app = applicationContext
+        val existing = RuntimeState.session?.takeIf { it.ready }
+        val preferred = app.getSharedPreferences("steam_endpoints", Context.MODE_PRIVATE).getString("direct", null)
+        return withContext(Dispatchers.IO) {
+            val client = existing ?: SteamSession(preferred)
+            try {
+                steamRequest(client::ready) {
+                    withTimeout(45000) { client.queryWorkshop(request, anonymous = existing == null) }
+                }
+            } finally {
+                if (existing == null) client.close()
+            }
+        }
+    }
+}
