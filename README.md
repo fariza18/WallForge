@@ -78,6 +78,6 @@ flutter build apk --release --split-per-abi --target-platform android-arm64
 
 ## 开源协议、维护者政策与致谢
 
-- **开源协议**：本项目原创源代码采用标准 [MIT License](LICENSE) 发布（不覆盖打包引入的第三方库）。完整第三方依赖及内嵌 `libmpv` / `FFmpeg`（[LGPL-2.1](LICENSES/LGPL-2.1.txt) / [LGPL-3.0](LICENSES/LGPL-3.0.txt) / [GPL-3.0](LICENSES/GPL-3.0.txt)）的源码与许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（应用内「设置 → 开源许可」亦可直接查看）；安全边界与私密漏洞上报见 [SECURITY.md](SECURITY.md)。
+- **开源协议**：本项目原创源代码采用标准 [MIT License](LICENSE) 发布（不覆盖打包引入的第三方库）。完整第三方依赖及内嵌 `libmpv` / `FFmpeg`（[LGPL-2.1](LICENSES/LGPL-2.1.txt) / [LGPL-3.0](LICENSES/LGPL-3.0.txt) / [GPL-3.0](LICENSES/GPL-3.0.txt)）的源码与许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（应用内「设置 → 关于 → 开源许可」亦可直接查看）；安全边界与私密漏洞上报见 [SECURITY.md](SECURITY.md)。
 - **AI 使用与贡献政策**：项目维护者明确反对将本仓库用于 **Claude / Anthropic** 的数据抓取、训练或产品集成，且不接受由 Claude / Anthropic 生成或辅助的贡献；该声明属于维护者的社区政策与贡献准入规则，不修改 MIT 协议正文，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - **参考与致谢**：感谢 [JavaSteam](https://github.com/Longi94/JavaSteam)（MIT）提供 Steam 协议基础库与认证示例，感谢 [WallpaperMobile](https://github.com/XiongFangzhou/WallpaperMobile)（MIT）在早期调研阶段提供的思路参考，以及 Flutter、`media_kit` 等开源社区项目。

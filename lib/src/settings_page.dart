@@ -1,27 +1,36 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'about_page.dart';
 import 'download_folder.dart';
-import 'services/bridge.dart';
+import 'services/app_update.dart';
 import 'theme.dart';
 import 'layout_settings.dart';
-import 'log_page.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.checkUpdate});
+
+  final Future<AppUpdateInfo?> Function({bool force})? checkUpdate;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final version = channel.invokeMethod<String>('appVersion');
   bool savingTheme = false;
   bool savingLayout = false;
 
   @override
   void initState() {
     super.initState();
+    _silentCheckUpdate();
+  }
+
+  Future<void> _silentCheckUpdate() async {
+    try {
+      await (widget.checkUpdate?.call(force: false) ??
+          checkAppUpdate(force: false));
+    } catch (_) {}
   }
 
   Future<void> updateTheme(ThemeMode mode) async {
@@ -377,83 +386,53 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ),
-                _sectionLabel(context, '存储与日志'),
+                _sectionLabel(context, '存储与关于'),
                 _card(
                   context,
                   Column(
                     children: [
                       const DownloadFolderTile(),
                       const Divider(height: 1, indent: 54, endIndent: 16),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 2,
+                      ValueListenableBuilder<AppUpdateInfo?>(
+                        valueListenable: latestAppUpdate,
+                        builder: (context, update, _) => ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 2,
+                          ),
+                          leading: Icon(
+                            Icons.info_outline_rounded,
+                            size: 22,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          title: const Text('关于'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (update?.hasUpdate == true) ...[
+                                const NewVersionBadge(),
+                                const SizedBox(width: 6),
+                              ],
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  AboutPage(checkUpdate: widget.checkUpdate),
+                            ),
+                          ),
                         ),
-                        leading: Icon(
-                          Icons.article_outlined,
-                          size: 22,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        title: const Text('软件日志'),
-                        trailing: Icon(
-                          Icons.chevron_right_rounded,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => const LogPage()),
-                        ),
-                      ),
-                      const Divider(height: 1, indent: 54, endIndent: 16),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 2,
-                        ),
-                        leading: Icon(
-                          Icons.description_outlined,
-                          size: 22,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        title: const Text('开源许可'),
-                        trailing: Icon(
-                          Icons.chevron_right_rounded,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        onTap: () async {
-                          final appVersion = await version;
-                          if (!context.mounted) return;
-                          showLicensePage(
-                            context: context,
-                            applicationName: '轻幕',
-                            applicationVersion: appVersion,
-                          );
-                        },
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(height: 24),
               ],
-            ),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: FutureBuilder<String?>(
-                  future: version,
-                  builder: (context, result) => result.hasData
-                      ? Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-                          child: Text(
-                            '轻幕 ${result.data}',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: colors.onSurfaceVariant),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ),
             ),
           ],
         ),

@@ -30,4 +30,4 @@ body:
     id: logs
     attributes:
       label: 脱敏日志（可选）/ Sanitized Logs (Optional)
-      description: 可通过应用内「设置 → 软件日志」导出脱敏日志。
+      description: 可通过应用内「设置 → 关于 → 软件日志」导出脱敏日志。

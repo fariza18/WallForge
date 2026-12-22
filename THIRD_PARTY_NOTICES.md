@@ -43,7 +43,7 @@
   - 完整许可正文：[LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt)（同时随 APK 资产打包并注册于应用开源许可清单）
 - **FFmpeg**：采用非 GPL 配置构建（`--disable-gpl --enable-version3`），适用 **GNU LGPL v3.0 or later**。
   - 上游源码仓库：https://github.com/FFmpeg/FFmpeg
-  - 完整许可正文：[LICENSES/LGPL-3.0.txt](LICENSES/LGPL-3.0.txt) 及配套 [LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)（均已随 APK 资产打包，并可在应用内「设置 → 开源许可」中查看）
+  - 完整许可正文：[LICENSES/LGPL-3.0.txt](LICENSES/LGPL-3.0.txt) 及配套 [LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)（均已随 APK 资产打包，并可在应用内「设置 → 关于 → 开源许可」中查看）
 - **对应 Android 原生构建脚本与发布版本（`v1.1.7`）**：
   - 构建仓库与发布页：https://github.com/media-kit/libmpv-android-video-build/releases/tag/v1.1.7
   - Flutter 封装仓库：https://github.com/media-kit/media-kit

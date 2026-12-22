@@ -363,6 +363,27 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     "movieFullscreen" -> movie.fullscreen(call.arguments == true)
                     "movieLevel" -> movie.level(call.argument<Boolean>("light") == true, call.argument("value"))
+                    "openExternalUrl" -> {
+                        val raw = call.argument<String>("url")?.trim().orEmpty()
+                        val uri = Uri.parse(raw)
+                        val segments = uri.pathSegments.orEmpty()
+                        val allowed = uri.scheme.equals("https", ignoreCase = true) &&
+                            uri.userInfo.isNullOrEmpty() &&
+                            uri.port == -1 &&
+                            uri.host.equals("github.com", ignoreCase = true) &&
+                            segments.size >= 2 &&
+                            segments[0] == "feiniaonn" &&
+                            segments[1] == "WallForge" &&
+                            segments.none { it == ".." || it == "." }
+                        if (!allowed) throw UserFailure("不支持打开该链接")
+                        val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(view)
+                        } catch (_: ActivityNotFoundException) {
+                            throw UserFailure("手机上没有可用的浏览器")
+                        }
+                        Unit
+                    }
                     "playExternal" -> {
                         val path = call.argument<String>("path") ?: throw UserFailure("视频路径无效")
                         val (uri, mime) = withContext(Dispatchers.IO) { VideoLibrary(app).share(app, path) }
