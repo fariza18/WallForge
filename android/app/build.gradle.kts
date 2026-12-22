@@ -1,6 +1,29 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val releaseStorePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+val releaseStoreFile = if (releaseStorePath.isNotEmpty()) rootProject.file(releaseStorePath) else null
+val hasReleaseSigning = if (keystorePropertiesFile.isFile) {
+    val valid = releaseStoreFile?.isFile == true &&
+        !keystoreProperties.getProperty("storePassword").isNullOrBlank() &&
+        !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
+        !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
+    if (!valid) {
+        error("android/key.properties is present but incomplete or storeFile is missing; aborting to avoid debug signing.")
+    }
+    true
+} else {
+    false
 }
 
 android {
@@ -37,10 +60,26 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Replace with your own release signing config for public APK distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            // Configure android/key.properties for formal release signing;
+            // falls back to debug signing for local builds without a keystore.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

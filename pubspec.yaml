@@ -25,3 +25,7 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - LICENSES/GPL-3.0.txt
+    - LICENSES/LGPL-2.1.txt
+    - LICENSES/LGPL-3.0.txt

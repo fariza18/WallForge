@@ -9,4 +9,4 @@
 
 ## 报告安全漏洞
 
-如发现凭据泄露、路径穿越、WebView 沙箱逃逸或网络策略绕过等安全问题，请勿直接在公开 Issue 中披露完整利用细节；请通过 GitHub 仓库的 **Security Advisories（私密漏洞报告）** 提交复现步骤与影响范围，维护者将在核实后尽快修复并发布说明。
+如发现凭据泄露、路径穿越、WebView 沙箱逃逸或网络策略绕过等安全问题，请勿直接在公开 Issue 中披露完整利用细节；请通过本仓库已启用的 GitHub **Security Advisories（私密漏洞报告）** 提交复现步骤与影响范围（入口：`Security → Advisories → Report a vulnerability`），维护者将在核实后尽快修复并发布说明。

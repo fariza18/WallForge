@@ -1,0 +1,33 @@
+name: 问题反馈 / Bug Report
+description: 反馈应用崩溃、下载异常或壁纸显示问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 请勿在反馈中粘贴 Steam 账号密码、Token、二维码或含个人隐私的原始文件。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 / App Version
+      placeholder: 例如：v0.1.1 (1000)
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统 / Device & Android Version
+      placeholder: 例如：Xiaomi 14 / Android 15 (ARM64)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与现象 / Steps to Reproduce
+      placeholder: 1. 打开... 2. 点击... 3. 出现的问题是...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志（可选）/ Sanitized Logs (Optional)
+      description: 可通过应用内「设置 → 软件日志」导出脱敏日志。

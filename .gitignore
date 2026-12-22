@@ -12,6 +12,8 @@
 *.iml
 *.ipr
 *.iws
+.env
+.env.*
 
 # Flutter/Dart/Pub
 **/doc/api/
@@ -26,12 +28,14 @@ app.*.symbols
 app.*.map.json
 .widget_preview/
 
-# Android
+# Android & Signing
 /android/build/
 /android/.kotlin/
 /android/app/debug
 /android/app/profile
 /android/app/release
 /android/local.properties
+/android/key.properties
+/android/signing/
 *.jks
 *.keystore

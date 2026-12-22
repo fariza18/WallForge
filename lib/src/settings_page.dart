@@ -404,6 +404,32 @@ class _SettingsPageState extends State<SettingsPage> {
                           MaterialPageRoute(builder: (_) => const LogPage()),
                         ),
                       ),
+                      const Divider(height: 1, indent: 54, endIndent: 16),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 2,
+                        ),
+                        leading: Icon(
+                          Icons.description_outlined,
+                          size: 22,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        title: const Text('开源许可'),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        onTap: () async {
+                          final appVersion = await version;
+                          if (!context.mounted) return;
+                          showLicensePage(
+                            context: context,
+                            applicationName: '轻幕',
+                            applicationVersion: appVersion,
+                          );
+                        },
+                      ),
                     ],
                   ),
                 ),

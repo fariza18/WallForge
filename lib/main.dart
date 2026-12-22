@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -22,6 +23,7 @@ import 'src/layout_settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _registerNativeLicenses();
   installErrorLogging();
   PaintingBinding.instance.imageCache
     ..maximumSize = 160
@@ -563,4 +565,26 @@ class _HomeState extends State<WorkshopHomePage> {
       ),
     );
   }
+}
+
+void _registerNativeLicenses() {
+  LicenseRegistry.addLicense(() async* {
+    final lgpl21 = await rootBundle.loadString('LICENSES/LGPL-2.1.txt');
+    final lgpl30 = await rootBundle.loadString('LICENSES/LGPL-3.0.txt');
+    final gpl30 = await rootBundle.loadString('LICENSES/GPL-3.0.txt');
+    yield LicenseEntryWithLineBreaks(
+      const ['mpv (libmpv.so)', 'media_kit_libs_android_video'],
+      'Built without GPL encoders (-Dgpl=false) via media_kit_libs_android_video (native build v1.1.7).\n'
+      'Upstream sources: https://github.com/mpv-player/mpv and '
+      'https://github.com/media-kit/libmpv-android-video-build\n\n'
+      '$lgpl21',
+    );
+    yield LicenseEntryWithLineBreaks(
+      const ['FFmpeg (via libmpv.so)', 'media_kit_libs_android_video'],
+      'Built without GPL encoders (--disable-gpl --enable-version3) via media_kit_libs_android_video (native build v1.1.7).\n'
+      'Upstream sources: https://github.com/FFmpeg/FFmpeg and '
+      'https://github.com/media-kit/libmpv-android-video-build\n\n'
+      '$lgpl30\n\n$gpl30',
+    );
+  });
 }
