@@ -22,6 +22,9 @@ String formatMB(int bytes) => bytes < 0
     ? '<0.1 MB'
     : '${(bytes / 1000000).toStringAsFixed(1)} MB';
 
+String formatStorageM(int bytes) =>
+    bytes < 0 ? '体积未知' : '${(bytes / 1000000).toStringAsFixed(2)} M';
+
 class WorkshopItem {
   WorkshopItem.fromSteam(
     Map<String, dynamic> json,

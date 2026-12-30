@@ -38,6 +38,9 @@ internal class DownloadTask(
     var cancelStarted: Long? = null
     var cancellation: CompletableDeferred<Unit>? = null
     val cancelledByUser get() = cancelStarted != null
+    var pausedByUser = false
+    var pauseToFront = false
+    var pauseCompletion: CompletableDeferred<Unit>? = null
     var transferring = false
     var restored = false
     @Volatile var published = false
@@ -46,7 +49,9 @@ internal class DownloadTask(
         "id" to id, "title" to title, "type" to type.wireName, "phase" to phase, "message" to message,
         "writtenBytes" to written, "totalBytes" to total, "bytesPerSecond" to speed,
         "estimate" to estimate, "route" to route, "transferring" to transferring,
-        "restored" to restored, "cancelling" to (cancelledByUser && phase == "running"),
+        "restored" to restored,
+        "cancelling" to (cancelledByUser && phase == "running"),
+        "pausing" to (pausedByUser && !cancelledByUser && phase == "running"),
     )
 }
 
@@ -60,9 +65,21 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
     var revision = 0
         private set
 
-    private fun save() = persist((pending.values + paused.values + failed.values).map {
-        SavedDownload(it.id, it.title, it.estimate, it.id in failed, it.resolution, it.type)
-    })
+    internal fun savedRows(): List<SavedDownload> =
+        (pending.values + paused.values + failed.values).map {
+            SavedDownload(
+                it.id,
+                it.title,
+                it.estimate,
+                it.id in failed,
+                it.resolution,
+                it.type,
+                it.written,
+                it.total,
+            )
+        }
+
+    private fun save() = persist(savedRows())
 
     fun restore(tasks: List<DownloadTask>?, saved: List<SavedDownload> = emptyList()) {
         val partials = tasks?.mapTo(mutableSetOf()) { it.id }
@@ -75,7 +92,10 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
             if (row.failed) {
                 task.message = "下载未完成，可继续下载"
                 failed[row.id] = task
-            } else paused[row.id] = task
+            } else {
+                task.message = "已暂停"
+                paused[row.id] = task
+            }
         }
         for (task in tasks.orEmpty()) {
             if (task.id in pending || task.id in failed || task.id in paused) continue
@@ -87,13 +107,95 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
     }
 
     fun resume(id: String): Int {
-        if (paused.keys.firstOrNull() != id) return 0
+        val task = paused.remove(id) ?: return 0
+        task.pausedByUser = false
+        task.pauseToFront = false
+        task.pauseCompletion = null
+        task.transferring = false
+        task.speed = 0
+        task.route = ""
+        task.message = "等待下载"
+        task.log(Diagnostic(Event.RETRY))
+        pending[task.id] = task
+        save()
+        return 1
+    }
+
+    fun resumeAll(): Int {
+        if (paused.isEmpty()) return 0
         val count = paused.size
         paused.values.first().log(Diagnostic(Event.RETRY))
-        pending.putAll(paused)
+        for (task in paused.values) {
+            task.pausedByUser = false
+            task.pauseToFront = false
+            task.pauseCompletion = null
+            task.transferring = false
+            task.speed = 0
+            task.route = ""
+            task.message = "等待下载"
+            pending[task.id] = task
+        }
         paused.clear()
         save()
         return count
+    }
+
+    fun pauseWaiting(id: String): Boolean {
+        if (current?.id == id) return false
+        val task = pending.remove(id) ?: return false
+        task.pausedByUser = false
+        task.pauseToFront = false
+        task.transferring = false
+        task.speed = 0
+        task.route = ""
+        task.message = "已暂停"
+        paused[task.id] = task
+        save()
+        return true
+    }
+
+    fun pauseAllWaiting(): Int {
+        val head = current
+        val waiting = pending.values.filter { it !== head }
+        if (waiting.isEmpty()) return 0
+        val existingPaused = paused.values.toList()
+        paused.clear()
+        for (task in waiting) {
+            pending.remove(task.id)
+            task.pausedByUser = false
+            task.pauseToFront = false
+            task.transferring = false
+            task.speed = 0
+            task.route = ""
+            task.message = "已暂停"
+            paused[task.id] = task
+        }
+        for (task in existingPaused) paused[task.id] = task
+        save()
+        return waiting.size
+    }
+
+    fun finishPaused(item: DownloadTask, toFront: Boolean = false) {
+        check(item === current)
+        pending.remove(item.id)
+        item.pausedByUser = false
+        item.pauseToFront = false
+        item.cancelStarted = null
+        item.cancellation = null
+        item.transferring = false
+        item.speed = 0
+        item.route = ""
+        item.message = "已暂停"
+        if (item.written > 0) item.restored = true
+        if (toFront && paused.isNotEmpty()) {
+            val existing = paused.values.toList()
+            paused.clear()
+            paused[item.id] = item
+            for (other in existing) paused[other.id] = other
+        } else {
+            paused[item.id] = item
+        }
+        save()
     }
 
     fun enqueue(tasks: List<DownloadTask>): Int {
@@ -117,7 +219,7 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
     }
 
     fun attachCover(id: String, cover: String): Boolean {
-        val item = pending[id] ?: return false
+        val item = pending[id] ?: paused[id] ?: return false
         if (item.published) return false
         item.cover = cover
         return true
@@ -148,6 +250,10 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
         check(item === current)
         pending.remove(item.id)
         item.cover = null
+        item.pausedByUser = false
+        item.pauseToFront = false
+        item.pauseCompletion?.complete(Unit)
+        item.pauseCompletion = null
         if (item.published) {
             revision++
         } else if (error != null) {
@@ -163,12 +269,24 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
         head.cancelStarted = null
         head.cancellation?.complete(Unit)
         head.cancellation = null
+        head.pausedByUser = false
+        head.pauseToFront = false
+        head.pauseCompletion?.complete(Unit)
+        head.pauseCompletion = null
         head.transferring = false
         head.speed = 0
         head.route = ""
-        pending.putAll(paused)
+        if (head.written > 0) head.restored = true
+        val existingPaused = paused.values.toList()
         paused.clear()
-        paused.putAll(pending)
+        for (task in pending.values) {
+            task.transferring = false
+            task.speed = 0
+            task.route = ""
+            task.message = "已暂停"
+            paused[task.id] = task
+        }
+        for (task in existingPaused) paused[task.id] = task
         pending.clear()
         save()
     }
@@ -178,7 +296,7 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
         return mapOf(
             "id" to head?.id.orEmpty(), "phase" to if (head == null) "idle" else "running", "libraryRevision" to revision,
             "downloads" to pending.values.map { it.row(if (it === head) "running" else "waiting") } +
-                paused.values.mapIndexed { index, item -> item.row(if (index == 0) "paused" else "waiting") } +
+                paused.values.map { it.row("paused") } +
                 failed.values.map { it.row("failed") },
         )
     }

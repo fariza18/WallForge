@@ -19,8 +19,13 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal data class ConnectionFailure(val message: String, val retryable: Boolean = true)
 
@@ -128,21 +133,50 @@ internal suspend fun connectSteam(
     preferred: ServerRecord? = null,
     open: suspend (ServerRecord) -> ConnectionFailure?,
 ) {
+    connectSteamParallel(
+        route = route,
+        report = report,
+        load = load,
+        previousHost = previousHost,
+        preferred = preferred,
+        concurrency = 1,
+        openCandidate = { server ->
+            val err = open(server)
+            if (err == null) Unit to null else null to err
+        },
+        discard = {},
+    )
+}
+
+internal suspend fun <T : Any> connectSteamParallel(
+    route: String,
+    report: (String) -> Unit,
+    load: () -> List<ServerRecord>,
+    previousHost: String? = null,
+    preferred: ServerRecord? = null,
+    concurrency: Int = 2,
+    openCandidate: suspend (ServerRecord) -> Pair<T?, ConnectionFailure?>,
+    discard: (T) -> Unit,
+): T {
     val tried = mutableSetOf<String>()
     var failure: ConnectionFailure? = null
-    suspend fun attempt(server: ServerRecord, hint: String, event: Event = Event.CONNECT): Boolean {
+    suspend fun attemptSingle(server: ServerRecord, hint: String, event: Event = Event.CONNECT): T? {
         currentCoroutineContext().ensureActive()
-        if (!tried.add(server.host)) return false
+        if (!tried.add(server.host)) return null
         if (hint.isNotEmpty()) report(hint)
         val started = System.nanoTime()
-        val error = open(server)
+        val (session, error) = openCandidate(server)
         AppLog.write(Diagnostic(event, Fault.UNAVAILABLE.takeIf { error != null }, ms = elapsedMs(started)))
-        if (error == null) return true
-        if (!error.retryable) throw error.asLoginError(route)
-        failure = error
-        return false
+        if (session != null) return session
+        if (error != null) {
+            if (!error.retryable) throw error.asLoginError(route)
+            failure = error
+        }
+        return null
     }
-    if (preferred != null && preferred.host != previousHost && attempt(preferred, "正在连接 Steam")) return
+    if (preferred != null && preferred.host != previousHost) {
+        attemptSingle(preferred, "正在连接 Steam")?.let { return it }
+    }
     val fallback by lazy { ServerRecord.createWebSocketServer(SmartCMServerList.defaultServerWebSocket) }
     var directoryFailure: ConnectionFailure? = null
     for (round in 1..2) {
@@ -158,13 +192,123 @@ internal suspend fun connectSteam(
             directoryFailure = error
             emptyList()
         }
-        for (server in servers) {
-            if (attempt(server, if (tried.isEmpty()) "" else "正在切换 Steam 登录服务器")) return
+        if (servers.isNotEmpty()) {
+            if (concurrency <= 1 || servers.size == 1) {
+                for (server in servers) {
+                    attemptSingle(server, if (tried.isEmpty()) "" else "正在切换 Steam 登录服务器")?.let { return it }
+                }
+            } else {
+                val batch = servers.filter { tried.add(it.host) }
+                if (batch.isNotEmpty()) {
+                    if (tried.size > batch.size) report("正在切换 Steam 登录服务器")
+                    val raced = raceConnectServers(
+                        route = route,
+                        servers = batch,
+                        concurrency = concurrency,
+                        openCandidate = openCandidate,
+                        discard = discard,
+                    )
+                    if (raced.winner != null) return raced.winner
+                    if (raced.lastFailure != null) failure = raced.lastFailure
+                }
+            }
         }
         currentCoroutineContext().ensureActive()
-        if (attempt(fallback, "正在尝试 Steam 备用服务器", Event.BACKUP)) return
+        attemptSingle(fallback, "正在尝试 Steam 备用服务器", Event.BACKUP)?.let { return it }
         if (servers.isNotEmpty()) break
     }
     val hint = listOfNotNull(directoryFailure?.message, failure?.message).joinToString("，")
     throw SteamLinkLost("$hint（$route）")
+}
+
+internal data class RaceConnectResult<T>(
+    val winner: T? = null,
+    val lastFailure: ConnectionFailure? = null,
+)
+
+// Concurrently probes up to [concurrency] CM servers and keeps the first connected session.
+internal suspend fun <T : Any> raceConnectServers(
+    route: String,
+    servers: List<ServerRecord>,
+    concurrency: Int = 2,
+    openCandidate: suspend (ServerRecord) -> Pair<T?, ConnectionFailure?>,
+    discard: (T) -> Unit,
+): RaceConnectResult<T> {
+    if (servers.isEmpty()) return RaceConnectResult()
+    val semaphore = Semaphore(concurrency.coerceAtLeast(1))
+    val winner = CompletableDeferred<T>()
+    val fatal = CompletableDeferred<UserFailure>()
+    val allFinished = CompletableDeferred<Unit>()
+    var chosenWinner: T? = null
+    var fatalError: UserFailure? = null
+    var lastFailure: ConnectionFailure? = null
+    val lock = Any()
+    try {
+        coroutineScope {
+            val jobs = servers.map { server ->
+                async {
+                    semaphore.withPermit {
+                        if (winner.isCompleted || fatal.isCompleted) return@withPermit
+                        currentCoroutineContext().ensureActive()
+                        val started = System.nanoTime()
+                        val (session, error) = openCandidate(server)
+                        AppLog.write(
+                            Diagnostic(
+                                Event.CONNECT,
+                                Fault.UNAVAILABLE.takeIf { error != null },
+                                ms = elapsedMs(started),
+                            ),
+                        )
+                        if (session != null) {
+                            val accepted = synchronized(lock) {
+                                if (chosenWinner == null && fatalError == null) {
+                                    chosenWinner = session
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (accepted) winner.complete(session) else discard(session)
+                            return@withPermit
+                        }
+                        if (error != null) {
+                            if (!error.retryable) {
+                                val failure = error.asLoginError(route)
+                                synchronized(lock) {
+                                    if (fatalError == null) fatalError = failure
+                                }
+                                fatal.complete(failure)
+                            } else {
+                                synchronized(lock) { lastFailure = error }
+                            }
+                        }
+                    }
+                }
+            }
+            val monitor = launch {
+                jobs.forEach { runCatching { it.join() } }
+                allFinished.complete(Unit)
+            }
+            kotlinx.coroutines.selects.select<Unit> {
+                winner.onAwait {}
+                fatal.onAwait {}
+                allFinished.onAwait {}
+            }
+            jobs.forEach { it.cancel() }
+            monitor.cancel()
+        }
+    } catch (e: CancellationException) {
+        val won = synchronized(lock) { chosenWinner }
+        if (won != null) runCatching { discard(won) }
+        // Preserve caller cancellation instead of masking it with a sibling failure.
+        throw e
+    }
+    val (won, fatalThrown, failure) = synchronized(lock) {
+        Triple(chosenWinner, fatalError, lastFailure)
+    }
+    if (fatalThrown != null) {
+        if (won != null) runCatching { discard(won) }
+        throw fatalThrown
+    }
+    return RaceConnectResult(winner = won, lastFailure = failure)
 }

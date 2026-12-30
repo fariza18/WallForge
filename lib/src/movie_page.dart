@@ -49,6 +49,7 @@ class _MovieState extends State<MoviePage> {
   @override
   void initState() {
     super.initState();
+    ensureMediaKitInitialized();
     unawaited(channel.invokeMethod<void>('movieFullscreen', true));
     createPlayer();
   }

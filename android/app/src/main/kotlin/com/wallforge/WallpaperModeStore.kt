@@ -1,6 +1,7 @@
 package com.wallforge
 
 import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.Context
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -28,6 +29,17 @@ internal class WallpaperModeStore(context: Context) {
             ?: migrate().also { preferences.edit().putString("kind", it).apply() }
     }
 
+    fun activeWallpaper(): Map<String, String>? {
+        if (!isLiveWallpaperActive(app, ComponentName(app, UnifiedWallpaperService::class.java))) return null
+        val type = current()
+        if (type == WallpaperMode.WEB) {
+            val id = WebWallpaperStore(app).get().id ?: return null
+            return mapOf("type" to type, "id" to id)
+        }
+        val video = VideoWallpaperStore(app).get().takeIf { it.selected } ?: return null
+        return mapOf("type" to type, "id" to video.id.orEmpty(), "path" to video.path.orEmpty())
+    }
+
     fun set(kind: String) {
         if (kind !in setOf(WallpaperMode.VIDEO, WallpaperMode.WEB)) throw UserFailure("壁纸类型无效")
         synchronized(lock) { preferences.edit().putString("kind", kind).apply() }
@@ -40,7 +52,9 @@ internal class WallpaperModeStore(context: Context) {
     }
 
     private fun migrate(): String {
-        val oldService = WallpaperManager.getInstance(app).wallpaperInfo?.serviceName.orEmpty()
+        val oldService = runCatching {
+            WallpaperManager.getInstance(app).wallpaperInfo?.serviceName.orEmpty()
+        }.getOrDefault("")
         return migratedWallpaperMode(
             oldService,
             WebWallpaperStore(app).get().id != null,

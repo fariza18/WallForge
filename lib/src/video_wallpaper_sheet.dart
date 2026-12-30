@@ -255,8 +255,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
         if (!mounted) return;
         setState(() {
           state = Future.value(refreshed);
-          if (current.active &&
-              refreshed.active &&
+          if (refreshed.active &&
               refreshed.activeType == 'video' &&
               sameVideo(refreshed)) {
             successMessage = sameActiveVideo ? '已更新当前壁纸设置' : '已切换为当前壁纸';

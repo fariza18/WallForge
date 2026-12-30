@@ -142,7 +142,7 @@ internal class SceneLibrary private constructor(
             ?: throw UserFailure("外部存储不可用，请检查手机存储")
         if (!folder.exists()) return
         require(!Files.isSymbolicLink(folder.toPath()) && folder.isDirectory) { "场景暂存目录无效" }
-        folder.deleteRecursively()
+        if (!folder.deleteRecursively()) throw UserFailure("无法清理未完成的下载")
     }
 
     suspend fun install(

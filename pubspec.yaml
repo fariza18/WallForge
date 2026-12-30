@@ -1,7 +1,7 @@
 name: wallforge
 description: 轻幕 · Wallpaper Engine 创意工坊浏览器
 publish_to: none
-version: 0.1.1+1000
+version: 0.1.2+1011
 environment:
   sdk: ^3.14.3
 dependencies:
@@ -26,6 +26,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - LICENSE
     - LICENSES/GPL-3.0.txt
     - LICENSES/LGPL-2.1.txt
     - LICENSES/LGPL-3.0.txt

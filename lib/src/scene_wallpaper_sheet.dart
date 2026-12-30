@@ -40,7 +40,7 @@ class SceneWallpaperActions extends StatelessWidget {
       ),
       IconButton(
         tooltip: '管理场景壁纸',
-        icon: const Icon(Icons.ios_share_rounded, size: 20),
+        icon: const Icon(Icons.wallpaper_rounded, size: 20),
         onPressed: () => showSceneWallpaperSheet(context, scene),
       ),
     ],
@@ -56,18 +56,19 @@ class _SceneWallpaperSheet extends StatefulWidget {
 }
 
 class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
-  late final Future<Map<Object?, Object?>> info = sceneWallpaperInfo(
-    widget.scene['id'] as String,
-  );
+  String get id => widget.scene['id'] as String;
+  late final info = sceneWallpaperInfo(id);
   bool busy = false;
   String? error;
   String? exported;
 
   Future<void> export() async {
     await perform(() async {
-      final result = await exportSceneWallpaper(widget.scene['id'] as String);
+      final result = await exportSceneWallpaper(id);
+      if (!mounted) return;
       if (result['shareRequired'] == true) {
-        await shareSceneWallpaper(widget.scene['id'] as String);
+        await shareSceneWallpaper(id);
+        if (!mounted) return;
         setState(() => exported = 'Android 9 已打开分享，可保存到下载目录');
       } else {
         setState(() => exported = result['displayPath'] as String?);
@@ -75,10 +76,7 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
     });
   }
 
-  Future<void> share() =>
-      perform(() => shareSceneWallpaper(widget.scene['id'] as String));
-
-  Future<void> openEngine() => perform(openSceneWallpaperEngine);
+  Future<void> share() => perform(() => shareSceneWallpaper(id));
 
   Future<void> delete() async {
     final confirmed = await showDialog<bool>(
@@ -141,6 +139,8 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
     builder: (context, result) {
       final values = result.data;
       final installed = values?['installedWe'] == true;
+      final canImport = values?['canImport'] == true;
+      final checking = result.connectionState == ConnectionState.waiting;
       final colors = Theme.of(context).colorScheme;
       return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -174,7 +174,7 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      result.connectionState == ConnectionState.waiting
+                      checking
                           ? '正在检查官方应用'
                           : result.hasError
                           ? '无法读取 Wallpaper Engine 状态'
@@ -184,7 +184,7 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ),
-                  if (result.connectionState == ConnectionState.waiting)
+                  if (checking)
                     const SizedBox.square(
                       dimension: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
@@ -193,11 +193,27 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
               ),
             ),
             const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: busy ? null : export,
-              icon: const Icon(Icons.download_rounded),
-              label: Text(busy ? '正在处理' : '导出到下载目录'),
-            ),
+            if (canImport) ...[
+              FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => perform(() => openSceneWallpaperEngine(id: id)),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('导入到 Wallpaper Engine'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: busy ? null : export,
+                icon: const Icon(Icons.download_rounded),
+                label: const Text('导出到下载目录'),
+              ),
+            ] else
+              FilledButton.icon(
+                onPressed: busy || checking ? null : export,
+                icon: const Icon(Icons.download_rounded),
+                label: const Text('导出到下载目录'),
+              ),
+            if (busy) const LinearProgressIndicator(),
             if (exported != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -208,21 +224,25 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
                   ),
                 ),
               ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: busy ? null : openEngine,
-              icon: const Icon(Icons.open_in_new_rounded),
-              label: const Text('打开官方 Wallpaper Engine'),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 6, bottom: 4),
-              child: Text(
-                '官方应用内选择「添加 → 导入文件」，找到已导出的 .mpkg。',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: colors.onSurfaceVariant),
+            if (installed && !canImport) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => perform(() => openSceneWallpaperEngine()),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('打开官方 Wallpaper Engine'),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.only(top: 6, bottom: 4),
+                child: Text(
+                  '当前版本不支持直接导入。请先导出，再在官方应用中选择「添加 → 导入文件」。',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: colors.onSurfaceVariant),
+                ),
+              ),
+            ],
             TextButton.icon(
               onPressed: busy ? null : share,
               icon: const Icon(Icons.share_rounded),

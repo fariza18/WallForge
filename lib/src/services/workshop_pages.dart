@@ -11,6 +11,9 @@ String browseCacheKey(String query, Filters filters, Ranking sort) {
   return '${query.trim()}\u0000${sort.name}\u0000${filters.mobileOnly ? 1 : 0}\u0000${tags.join('|')}';
 }
 
+String browsePageKey(String group, int page, int perPage) =>
+    '$group\u0000p$page\u0000n$perPage';
+
 class BrowsePageSnapshot {
   BrowsePageSnapshot({
     required List<WorkshopItem> items,
@@ -19,14 +22,24 @@ class BrowsePageSnapshot {
     required this.emptyPages,
     required this.scrollOffset,
     required this.savedAt,
+    this.group,
   }) : items = List<WorkshopItem>.unmodifiable(items);
 
   final List<WorkshopItem> items;
   final int next;
-  final int? last;
+  final String? group;
+  int? last;
   final int emptyPages;
   final double scrollOffset;
   final DateTime savedAt;
+
+  WorkshopPages restore(WorkshopRepository repo, int perPage) => WorkshopPages(
+    repo,
+    next: next,
+    lastPage: last,
+    emptyPages: emptyPages,
+    perPage: perPage,
+  );
 }
 
 class WorkshopBrowseCache {
@@ -62,8 +75,9 @@ class WorkshopBrowseCache {
     String key,
     List<WorkshopItem> items,
     WorkshopPages pages,
-    double scrollOffset,
-  ) => put(
+    double scrollOffset, {
+    String? group,
+  }) => put(
     key,
     BrowsePageSnapshot(
       items: items,
@@ -72,8 +86,18 @@ class WorkshopBrowseCache {
       emptyPages: pages.emptyPages,
       scrollOffset: scrollOffset,
       savedAt: _clock(),
+      group: group,
     ),
   );
+
+  void updateLastPage(String group, int last) {
+    _entries.removeWhere((_, entry) {
+      if (entry.group != group) return false;
+      if (entry.next - 1 > last) return true;
+      entry.last = last;
+      return false;
+    });
+  }
 
   void remove(String key) => _entries.remove(key);
 
@@ -82,9 +106,16 @@ class WorkshopBrowseCache {
 
 // Only the next page can be read out. A faster second response waits here, not in the grid.
 class WorkshopPages {
-  WorkshopPages(this.repo, {this.next = 1, this.lastPage, this.emptyPages = 0});
+  WorkshopPages(
+    this.repo, {
+    this.next = 1,
+    this.lastPage,
+    this.emptyPages = 0,
+    this.perPage = 50,
+  });
 
   final WorkshopRepository repo;
+  final int perPage;
   final _pending = <int, ({CancelToken token, Future<_Response> future})>{};
   int next;
   int? lastPage;
@@ -151,7 +182,14 @@ class WorkshopPages {
     Future<_Response> request() async {
       final timer = Stopwatch()..start();
       try {
-        final result = await repo.browse(query, filters, sort, page, token);
+        final result = await repo.browse(
+          query,
+          filters,
+          sort,
+          page,
+          token,
+          perPage: perPage,
+        );
         return (result: result, error: null, timer: timer..stop());
       } catch (error) {
         return (result: null, error: error, timer: timer..stop());

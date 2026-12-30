@@ -24,8 +24,11 @@ internal class SceneWallpaperController(
 
     fun info(id: String): Map<String, Any> {
         val row = library.entry(id)
+        val manager = app.packageManager
+        val canImport = importIntent(packageUri(row)).resolveActivity(manager) != null
         return mapOf(
-            "installedWe" to (app.packageManager.getLaunchIntentForPackage(WE_PACKAGE) != null),
+            "installedWe" to (canImport || manager.getLaunchIntentForPackage(WE_PACKAGE) != null),
+            "canImport" to canImport,
             "size" to row.getValue("size"),
             "path" to row.getValue("path"),
         )
@@ -50,8 +53,7 @@ internal class SceneWallpaperController(
             app.contentResolver.openOutputStream(uri, "w")?.use { output ->
                 openPackage(row.getValue("path") as String).buffered().use { input -> input.copyTo(output) }
             } ?: throw UserFailure("无法写入场景文件")
-            val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            app.contentResolver.update(uri, ready, null, null)
+            app.contentResolver.publishDownload(uri)
             AppLog.write(Diagnostic(Event.SCENE_EXPORT))
             return mapOf(
                 "shareRequired" to false,
@@ -64,10 +66,20 @@ internal class SceneWallpaperController(
         }
     }
 
-    suspend fun share(id: String) {
-        val path = withContext(Dispatchers.IO) { library.entry(id).getValue("path") as String }
-        val uri = if (path.startsWith("content://")) Uri.parse(path)
+    private fun packageUri(row: Map<String, Any>): Uri {
+        val path = row.getValue("path") as String
+        return if (path.startsWith("content://")) Uri.parse(path)
             else FileProvider.getUriForFile(app, "${app.packageName}.files", File(path))
+    }
+
+    private fun importIntent(uri: Uri) = Intent(Intent.ACTION_VIEW).apply {
+        setPackage(WE_PACKAGE)
+        setDataAndType(uri, MIME_TYPE)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    suspend fun share(id: String) {
+        val uri = withContext(Dispatchers.IO) { packageUri(library.entry(id)) }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = MIME_TYPE
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -83,14 +95,19 @@ internal class SceneWallpaperController(
             ?: throw UserFailure("无法读取场景文件")
         else File(path).inputStream()
 
-    fun openWe() {
-        val launch = app.packageManager.getLaunchIntentForPackage(WE_PACKAGE)
-            ?: throw UserFailure("请先安装官方 Android 版 Wallpaper Engine")
+    suspend fun openWe(id: String?) {
+        val launch = withContext(Dispatchers.IO) {
+            if (id != null) importIntent(packageUri(library.entry(id)))
+            else app.packageManager.getLaunchIntentForPackage(WE_PACKAGE)
+                ?: throw UserFailure("请先安装官方 Android 版 Wallpaper Engine")
+        }
         try {
             activity.startActivity(launch)
             AppLog.write(Diagnostic(Event.SCENE_OPEN_WE))
         } catch (_: android.content.ActivityNotFoundException) {
-            throw UserFailure("无法打开 Wallpaper Engine")
+            throw UserFailure("无法打开 Wallpaper Engine，请检查是否已安装或更新")
+        } catch (_: SecurityException) {
+            throw UserFailure("无法直接打开场景包，请导出后在 Wallpaper Engine 中导入")
         }
     }
 

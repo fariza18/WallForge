@@ -6,6 +6,10 @@ import 'services/bridge.dart';
 const brandSeed = Color(0xffc6ff66);
 final themeMode = ValueNotifier(ThemeMode.system);
 
+Color _pageColor(Brightness brightness) => brightness == Brightness.dark
+    ? const Color(0xff080a0e)
+    : const Color(0xfff5f7fa);
+
 String themeModeName(ThemeMode mode) => switch (mode) {
   ThemeMode.system => 'system',
   ThemeMode.light => 'light',
@@ -40,9 +44,7 @@ SystemUiOverlayStyle systemBars(Brightness brightness) {
     statusBarColor: Colors.transparent,
     statusBarBrightness: brightness,
     statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
-    systemNavigationBarColor: dark
-        ? const Color(0xff0d0e11)
-        : const Color(0xfff6f7f3),
+    systemNavigationBarColor: _pageColor(brightness),
     systemNavigationBarIconBrightness: dark
         ? Brightness.light
         : Brightness.dark,
@@ -52,14 +54,14 @@ SystemUiOverlayStyle systemBars(Brightness brightness) {
 
 ThemeData wallForgeTheme([Brightness brightness = Brightness.dark]) {
   final dark = brightness == Brightness.dark;
-  final background = dark ? const Color(0xff0d0e11) : const Color(0xfff6f7f3);
-  final surface = dark ? const Color(0xff17181d) : Colors.white;
-  final control = dark ? const Color(0xff23252b) : const Color(0xffeceee8);
-  final muted = dark ? const Color(0xffb1b4be) : const Color(0xff62665d);
-  final subtle = dark ? const Color(0xff35373f) : const Color(0xffd7dbd1);
+  final background = _pageColor(brightness);
+  final surface = dark ? const Color(0xff15181e) : Colors.white;
+  final control = dark ? const Color(0xff20242c) : const Color(0xfff1f4f8);
+  final muted = dark ? const Color(0xffbdc5d1) : const Color(0xff536071);
+  final subtle = dark ? const Color(0xff343a45) : const Color(0xffdce2ea);
   final accent = dark ? brandSeed : const Color(0xff456b20);
   final onAccent = dark ? const Color(0xff18200d) : Colors.white;
-  final onSurface = dark ? const Color(0xfff4f4f6) : const Color(0xff20211e);
+  final onSurface = dark ? const Color(0xfff7f9fc) : const Color(0xff131a23);
 
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(15));
   final field = OutlineInputBorder(
@@ -74,19 +76,27 @@ ThemeData wallForgeTheme([Brightness brightness = Brightness.dark]) {
         ).copyWith(
           primary: accent,
           onPrimary: onAccent,
-          surface: surface,
-          onSurface: onSurface,
-          onSurfaceVariant: muted,
-          outlineVariant: subtle,
-          surfaceContainer: control,
-          surfaceContainerHigh: control,
-          surfaceContainerHighest: control,
           primaryContainer: dark
               ? const Color(0xff303d22)
               : const Color(0xffe6efd9),
           onPrimaryContainer: dark
               ? const Color(0xffe5f5cf)
               : const Color(0xff263b13),
+          surface: surface,
+          surfaceTint: Colors.transparent,
+          onSurface: onSurface,
+          onSurfaceVariant: muted,
+          outline: dark ? const Color(0xff8994a4) : const Color(0xff748091),
+          outlineVariant: subtle,
+          surfaceContainerLowest: dark ? background : surface,
+          surfaceContainerLow: dark ? surface : background,
+          surfaceContainer: control,
+          surfaceContainerHigh: dark
+              ? const Color(0xff272c35)
+              : const Color(0xffebeff5),
+          surfaceContainerHighest: dark
+              ? const Color(0xff313742)
+              : const Color(0xffe3e9f0),
         ),
     scaffoldBackgroundColor: background,
     appBarTheme: AppBarThemeData(

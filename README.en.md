@@ -25,18 +25,19 @@
 
 ## Features
 
-- **Workshop Browsing & Filtering**: Keyword search, filters for type (Video / Scene / Web), age rating, resolution, genre, and mobile compatibility, responsive grid layout (2–4 portrait / 2–6 landscape columns), and per-category in-memory page caching.
-- **Steam Auth & Resumable Downloads**: Supports Steam credential confirmation and QR code login, multi-node concurrent chunk downloads with resume and verification, plus ownership gating for *Wallpaper Engine*.
-- **Video Live Wallpapers**: Built-in fullscreen player with decoder switching and an immersive frameless preview (tap rotate for 90° clockwise cycling, long-press 4-way drag for direct orientation, drag-to-crop framing) applied through a single unified live wallpaper service.
-- **Web Live Wallpapers**: Runs inside an isolated WebView with file access, cookies, and persistent DOM storage disabled; offline by default with per-item opt-in HTTPS 443 network policy (trusted domains or unrestricted HTTPS), per-item mute (HTML media + Web Audio routing), gyroscope parallax with adjustable sensitivity, simulated audio spectrum data (no microphone permission; not real-time system audio capture), media-session bridge (requires user-granted Android Notification Access), and localized user properties.
-- **Scene Conversion & Export**: Downloads standard `scene.pkg` Workshop items, converts them on-device in pure Kotlin to `PKGM0020` `.mpkg` packages, and exports/shares them for import into the official Wallpaper Engine Android app (WallForge does not render Scene wallpapers directly on the home screen).
+- **Workshop Browsing & Filtering**: Choose infinite scrolling or pages. Search and filter by type, age rating, resolution, genre, and mobile compatibility. Choose 2–4 columns in portrait or 2–6 in landscape.
+- **Steam Login & Downloads**: Sign in with a password or QR code. Pause and resume individual downloads or the whole queue. Downloads include ownership checks and file verification.
+- **Local Library**: Swipe between categories. The active video or web wallpaper appears first in its category with a green check mark.
+- **Video Live Wallpapers**: Built-in fullscreen player with decoder switching and brightness/volume/seek swipe gestures, plus an immersive frameless preview (tap rotate for 90° clockwise cycling, drag rotate for joystick 4-way orientation, drag-to-crop framing) applied through a single unified live wallpaper service.
+- **Web Live Wallpapers**: Runs inside an isolated WebView with file access, cookies, and persistent DOM storage disabled; defaults to `30 fps` / `75%` scale with system power-save mode linkage, offline by default with per-item opt-in HTTPS 443 network policy (trusted domains or unrestricted HTTPS), per-item mute (HTML media + Web Audio routing), gyroscope parallax with adjustable sensitivity, simulated audio spectrum data (no microphone permission; not real-time system audio capture), media-session bridge (requires user-granted Android Notification Access), and localized user properties.
+- **Scene Wallpapers**: Convert standard `scene.pkg` items to `.mpkg` on your phone and send them directly to the official Wallpaper Engine Android app for import. You can also export or share the file.
 - **Privacy & Security**: Steam passwords and auth codes are never stored; account name and refresh token are encrypted with Android Keystore AES-GCM with system backup disabled. Public builds ship with no-op privacy stubs and export sanitized logs only.
 
 ## Download & Install
 
-1. Download the latest ARM64 APK (`WallForge-v0.1.1-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
+1. Download the ARM64 APK (`WallForge-v0.1.2-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
 2. Requires **Android 9.0 (API 28)+** on **ARM64 (`arm64-v8a`)**.
-3. Sign in with a Steam account owning *Wallpaper Engine*, download items, then apply Video/Web wallpapers via the unified live wallpaper service or export Scene `.mpkg` files to the official Wallpaper Engine Android app.
+3. Sign in with a Steam account that owns *Wallpaper Engine*. Apply video or web wallpapers using the **轻幕壁纸** system entry. For scenes, tap **导入到 Wallpaper Engine**. If your version of the official app does not support direct import, export the `.mpkg` and import it manually.
 
 ## FAQ & Known Limitations
 

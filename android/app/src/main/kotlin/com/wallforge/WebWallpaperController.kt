@@ -1,7 +1,6 @@
 package com.wallforge
 
 import android.app.Activity
-import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -30,9 +29,10 @@ internal class WebWallpaperController(
 ) {
     private val store = WebWallpaperStore(app)
     private val modeStore = WallpaperModeStore(app)
-    private fun active(): Boolean = WallpaperManager.getInstance(app).wallpaperInfo?.let {
-        it.packageName == app.packageName && it.serviceName == UnifiedWallpaperService::class.java.name
-    } == true
+    private fun active(): Boolean = isLiveWallpaperActive(
+        app,
+        ComponentName(app, UnifiedWallpaperService::class.java),
+    )
 
     suspend fun handle(call: MethodCall): Any? {
         val id = call.argument<String>("id").orEmpty()
@@ -44,9 +44,10 @@ internal class WebWallpaperController(
                 val project = if (id.isEmpty()) null else withContext(Dispatchers.IO) {
                     readWebWallpaperProjectOrNull(library, id)
                 }
+                val active = active()
                 mapOf("id" to config.id.orEmpty(), "fps" to config.fps, "scale" to config.scale,
-                    "rotation" to config.rotation, "active" to active(),
-                    "activeType" to if (active()) modeStore.current() else "",
+                    "rotation" to config.rotation, "active" to active,
+                    "activeType" to if (active) modeStore.current() else "",
                     "notificationAccessEnabled" to WebMediaBridge.enabled(app),
                     "gyroParallax" to config.gyroParallax, "gyroAvailable" to WebGyroParallax.available(app),
                     "gyroSensitivity" to config.gyroSensitivity,

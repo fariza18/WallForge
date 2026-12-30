@@ -6,7 +6,7 @@ internal object WebWallpaperBridgeJs {
           'use strict';
           if (window.__wallforge) return;
           ${WebWallpaperCompatJs.source}
-          let fps = 60, paused = true, last = 0, lastAudio = -Infinity, next = 1, timer = 0;
+          let fps = 30, paused = true, audioActive = false, pendingAudioZero = false, last = 0, lastAudio = -Infinity, next = 1, timer = 0;
           const callbacks = new Map(), listeners = {}, latest = {};
           const audioData = new Float32Array(128);
           const nativeFrame = window.requestAnimationFrame.bind(window);
@@ -16,7 +16,7 @@ internal object WebWallpaperBridgeJs {
             if (paused) return;
             if (now - last >= 1000 / fps - 0.5) {
               last = now;
-              if (typeof window.__wallforgeAudio === 'function' && now - lastAudio >= 1000 / 30 - 0.5) {
+              if (audioActive && typeof window.__wallforgeAudio === 'function' && now - lastAudio >= 1000 / 30 - 0.5) {
                 lastAudio = now;
                 try { window.__wallforgeAudio(audioData); } catch (_) {}
               }
@@ -27,7 +27,7 @@ internal object WebWallpaperBridgeJs {
             schedule();
           }
           function schedule() {
-            if (!paused && !timer && (callbacks.size || typeof window.__wallforgeAudio === 'function')) {
+            if (!paused && !timer && (callbacks.size || (audioActive && typeof window.__wallforgeAudio === 'function'))) {
               timer = nativeFrame(tick);
             }
           }
@@ -113,15 +113,36 @@ internal object WebWallpaperBridgeJs {
               window.__wallforgeSetMuted?.(!!state.muted || !!state.paused);
               const wasPaused = paused;
               paused = !!state.paused;
+              window.__wallforgeSetPaused?.(paused);
               properties = state.properties || {};
               if (paused && timer) { cancelFrame(timer); timer = 0; }
               if (wasPaused && !paused) { last = 0; lastAudio = -Infinity; }
+              if (!paused && !audioActive && pendingAudioZero && typeof window.__wallforgeAudio === 'function') {
+                pendingAudioZero = false;
+                try { window.__wallforgeAudio(audioData); } catch (_) {}
+              }
               ready = true;
               queueNotify(); schedule();
             },
             audio(bins) {
-              if (!Array.isArray(bins) || bins.length === 0) audioData.fill(0);
-              else for (let i = 0; i < 128; i++) audioData[i] = Number.isFinite(bins[i]) ? bins[i] : 0;
+              const hasBins = Array.isArray(bins) && bins.length > 0;
+              if (!hasBins) {
+                audioData.fill(0);
+                const wasActive = audioActive;
+                audioActive = false;
+                if (wasActive && typeof window.__wallforgeAudio === 'function') {
+                  if (!paused) {
+                    pendingAudioZero = false;
+                    try { window.__wallforgeAudio(audioData); } catch (_) {}
+                  } else {
+                    pendingAudioZero = true;
+                  }
+                }
+                return;
+              }
+              pendingAudioZero = false;
+              for (let i = 0; i < 128; i++) audioData[i] = Number.isFinite(bins[i]) ? bins[i] : 0;
+              audioActive = true;
               schedule();
             },
             parallax(nx, ny) {

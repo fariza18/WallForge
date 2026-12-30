@@ -11,9 +11,20 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class SavedDownload(val id: String, val title: String, val estimate: Long, val failed: Boolean,
-    val resolution: String? = null, val type: DownloadType = DownloadType.VIDEO) {
-    fun task() = DownloadTask(id, title, estimate, resolution, type)
+internal data class SavedDownload(
+    val id: String,
+    val title: String,
+    val estimate: Long,
+    val failed: Boolean,
+    val resolution: String? = null,
+    val type: DownloadType = DownloadType.VIDEO,
+    val written: Long = 0,
+    val total: Long = 0,
+) {
+    fun task() = DownloadTask(id, title, estimate, resolution, type).also {
+        it.written = written.coerceAtLeast(0)
+        it.total = total.coerceAtLeast(0)
+    }
 }
 
 internal class QueueStore(root: File) {
@@ -22,9 +33,13 @@ internal class QueueStore(root: File) {
 
     fun save(rows: List<SavedDownload>) {
         val data = JSONArray()
-        for (row in rows) data.put(JSONObject().put("id", row.id).put("title", row.title)
-            .put("estimate", row.estimate).put("failed", row.failed).put("resolution", row.resolution)
-            .put("type", row.type.wireName))
+        for (row in rows) data.put(
+            JSONObject().put("id", row.id).put("title", row.title)
+                .put("estimate", row.estimate).put("failed", row.failed).put("resolution", row.resolution)
+                .put("type", row.type.wireName)
+                .put("written", row.written)
+                .put("total", row.total),
+        )
         temp.writeText(data.toString())
         Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
@@ -56,9 +71,16 @@ internal class QueueStore(root: File) {
                 false
             }
             if (finished) return@mapNotNull null
-            SavedDownload(id, row.optString("title").take(250).ifBlank { "工坊 $id" },
-                row.optLong("estimate"), row.optBoolean("failed"),
-                row.optString("resolution").takeIf { it.isNotBlank() }, type)
+            SavedDownload(
+                id,
+                row.optString("title").take(250).ifBlank { "工坊 $id" },
+                row.optLong("estimate"),
+                row.optBoolean("failed"),
+                row.optString("resolution").takeIf { it.isNotBlank() },
+                type,
+                row.optLong("written", 0L).coerceAtLeast(0L),
+                row.optLong("total", 0L).coerceAtLeast(0L),
+            )
         }.distinctBy { it.id }
         if (remaining.size != rows.length()) {
             runCatching { save(remaining) }.onFailure { AppLog.record(Event.QUEUE_SAVE, it) }
@@ -91,5 +113,11 @@ internal class QueuePersistence(private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun saved() = lastSave?.await() != false
+    suspend fun saved(): Boolean {
+        while (true) {
+            val pending = lastSave ?: return true
+            val success = pending.await()
+            if (pending === lastSave) return success
+        }
+    }
 }

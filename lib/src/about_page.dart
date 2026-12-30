@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'licenses_page.dart';
 import 'log_page.dart';
 import 'services/app_update.dart';
 import 'services/bridge.dart';
@@ -39,6 +42,99 @@ class AboutPage extends StatefulWidget {
 class _AboutPageState extends State<AboutPage> {
   late final Future<String?> _version = _loadVersion();
   bool _checking = false;
+  OverlayEntry? _noticeEntry;
+  Timer? _noticeTimer;
+
+  void _dismissTopNotice() {
+    _noticeTimer?.cancel();
+    _noticeTimer = null;
+    _noticeEntry?.remove();
+    _noticeEntry = null;
+  }
+
+  void _showTopNotice(String message, {bool isError = false}) {
+    _dismissTopNotice();
+    if (!mounted) return;
+    final entry = OverlayEntry(
+      builder: (overlayContext) {
+        final colors = Theme.of(overlayContext).colorScheme;
+        final dark = Theme.of(overlayContext).brightness == Brightness.dark;
+        final accent = isError ? colors.error : colors.primary;
+        return Positioned(
+          top: MediaQuery.paddingOf(overlayContext).top + 12,
+          left: 20,
+          right: 20,
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              builder: (_, value, child) => Transform.translate(
+                offset: Offset(0, -14 * (1 - value)),
+                child: Opacity(opacity: value, child: child),
+              ),
+              child: GestureDetector(
+                onTap: _dismissTopNotice,
+                child: Material(
+                  elevation: dark ? 8 : 5,
+                  shadowColor: Colors.black.withValues(
+                    alpha: dark ? 0.5 : 0.16,
+                  ),
+                  color: dark ? const Color(0xff20232b) : colors.surface,
+                  shape: StadiumBorder(
+                    side: BorderSide(
+                      color: isError
+                          ? colors.error.withValues(alpha: 0.45)
+                          : colors.outlineVariant.withValues(
+                              alpha: dark ? 0.65 : 0.9,
+                            ),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isError
+                              ? Icons.error_outline_rounded
+                              : Icons.check_circle_rounded,
+                          size: 18,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              message,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurface,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    _noticeEntry = entry;
+    Overlay.of(context, rootOverlay: true).insert(entry);
+    _noticeTimer = Timer(const Duration(seconds: 3), _dismissTopNotice);
+  }
 
   Future<String?> _loadVersion() async {
     try {
@@ -55,6 +151,12 @@ class _AboutPageState extends State<AboutPage> {
   void initState() {
     super.initState();
     _silentCheck();
+  }
+
+  @override
+  void dispose() {
+    _dismissTopNotice();
+    super.dispose();
   }
 
   Future<void> _silentCheck() async {
@@ -75,20 +177,17 @@ class _AboutPageState extends State<AboutPage> {
       final info = await _runCheck(force: true);
       if (!mounted) return;
       if (info == null) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('检查更新失败，请稍后重试')));
+        _showTopNotice('检查更新失败，请稍后重试', isError: true);
         return;
       }
       if (info.hasUpdate) {
         await _showUpdateDialog(info);
       } else {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('当前已是最新版本')));
+        _showTopNotice('当前已是最新版本');
       }
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('检查更新失败，请稍后重试')));
+      _showTopNotice('检查更新失败，请稍后重试', isError: true);
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -120,9 +219,7 @@ class _AboutPageState extends State<AboutPage> {
               await openReleasePage(info.releaseUrl);
             } on PlatformException catch (e) {
               if (!mounted) return;
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(SnackBar(content: Text(e.message ?? '无法打开浏览器')));
+              _showTopNotice(e.message ?? '无法打开浏览器', isError: true);
             }
           },
           child: const Text('前往下载'),
@@ -150,7 +247,11 @@ class _AboutPageState extends State<AboutPage> {
       ),
     );
 
-    return Scaffold(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _dismissTopNotice();
+      },
+      child: Scaffold(
       appBar: AppBar(title: const Text('关于')),
       body: SafeArea(
         top: false,
@@ -220,10 +321,13 @@ class _AboutPageState extends State<AboutPage> {
                       Icons.chevron_right_rounded,
                       color: colors.onSurfaceVariant,
                     ),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const LogPage()),
-                    ),
+                    onTap: () {
+                      _dismissTopNotice();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const LogPage()),
+                      );
+                    },
                   ),
                   const Divider(height: 1, indent: 54, endIndent: 16),
                   ListTile(
@@ -242,12 +346,15 @@ class _AboutPageState extends State<AboutPage> {
                       color: colors.onSurfaceVariant,
                     ),
                     onTap: () async {
+                      _dismissTopNotice();
                       final appVersion = await _version;
                       if (!context.mounted) return;
-                      showLicensePage(
-                        context: context,
-                        applicationName: '轻幕',
-                        applicationVersion: appVersion,
+                      await Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              LicensesPage(applicationVersion: appVersion),
+                        ),
                       );
                     },
                   ),
@@ -257,6 +364,7 @@ class _AboutPageState extends State<AboutPage> {
           ],
         ),
       ),
+    ),
     );
   }
 }

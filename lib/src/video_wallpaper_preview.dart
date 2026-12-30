@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'services/bridge.dart';
 import 'video_preview_overlay.dart';
 import 'wallpaper_crop.dart';
 
@@ -170,6 +171,7 @@ class VideoWallpaperLivePreviewState extends State<VideoWallpaperLivePreview>
       setState(() => failed = true);
       return;
     }
+    ensureMediaKitInitialized();
     final created = Player();
     setState(() {
       player = created;

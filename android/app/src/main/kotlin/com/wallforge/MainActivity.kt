@@ -202,6 +202,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "webWallpaperGet", "webWallpaperPropsGet", "webWallpaperPropsSet",
                     "webWallpaperSet", "webWallpaperUpdate",
                     "webWallpaperOpenNotificationAccess" -> webWallpaper.handle(call)
+                    "activeWallpaper" -> if (wallpaperPicker.isPending || webPreviewResult != null) null
+                        else withContext(Dispatchers.IO) { WallpaperModeStore(app).activeWallpaper() }
                     "wallpaperVideoGet" -> videoWallpaper.get()
                     "wallpaperVideoSet" -> videoWallpaper.set(call)
                     "wallpaperVideoUpdate" -> videoWallpaper.update(call)
@@ -212,7 +214,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         sceneWallpaper.export(call.argument<String>("id").orEmpty())
                     }
                     "sceneWallpaperShare" -> sceneWallpaper.share(call.argument<String>("id").orEmpty())
-                    "sceneWallpaperOpenWe" -> sceneWallpaper.openWe()
+                    "sceneWallpaperOpenWe" -> sceneWallpaper.openWe(call.argument<String>("id"))
                     "saveVideoCover", "downloadCover" -> {
                         val id = call.argument<String>("id").orEmpty()
                         val path = call.argument<String>("path").orEmpty()
@@ -240,8 +242,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     "filtersGet" -> {
                         val prefs = app.getSharedPreferences("browse_filters", Context.MODE_PRIVATE)
-                        mapOf("selected" to prefs.getStringSet("selected", null)?.toList(),
-                            "mobileOnly" to prefs.getBoolean("mobileOnly", false), "sort" to prefs.getString("sort", null))
+                        mapOf(
+                            "selected" to prefs.getStringSet("selected", null)?.toList(),
+                            "mobileOnly" to prefs.getBoolean("mobileOnly", false),
+                            "sort" to prefs.getString("sort", null),
+                            "browseSource" to prefs.getString("browse_source", null),
+                        )
+                    }
+                    "browseSourceSet" -> {
+                        val source = call.argument<String>("source")
+                        if (source !in setOf("steam", "web")) throw UserFailure("浏览通道无效")
+                        app.getSharedPreferences("browse_filters", Context.MODE_PRIVATE).edit()
+                            .putString("browse_source", source).apply()
+                        Unit
                     }
                     "filtersSet" -> {
                         app.getSharedPreferences("browse_filters", Context.MODE_PRIVATE).edit()
@@ -256,12 +269,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             "orientation" to (prefs.getString("orientation", "system") ?: "system"),
                             "portraitColumns" to prefs.getInt("portrait_columns", 3),
                             "landscapeColumns" to prefs.getInt("landscape_columns", 4),
+                            "browseMode" to (prefs.getString("browse_mode", "infinite") ?: "infinite"),
                         )
                     }
                     "layoutSet" -> {
                         val orientation = call.argument<String>("orientation")
                         val columns = call.argument<Int>("portraitColumns")
                         val landscapeColumns = call.argument<Int>("landscapeColumns") ?: 4
+                        val browseMode = call.argument<String>("browseMode") ?: "infinite"
                         if (orientation !in setOf("system", "portrait", "landscape")) {
                             throw UserFailure("屏幕方向设置无效")
                         }
@@ -271,11 +286,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (landscapeColumns !in setOf(2, 3, 4, 5, 6)) {
                             throw UserFailure("横屏列数设置无效")
                         }
+                        if (browseMode !in setOf("infinite", "paged")) {
+                            throw UserFailure("浏览方式设置无效")
+                        }
                         app.getSharedPreferences("browse_layout", Context.MODE_PRIVATE)
                             .edit()
                             .putString("orientation", orientation)
                             .putInt("portrait_columns", columns!!)
                             .putInt("landscape_columns", landscapeColumns)
+                            .putString("browse_mode", browseMode)
                             .apply()
                         Unit
                     }
@@ -315,31 +334,39 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         runtime.awaitRestoration()
                         requireWallpaperEngineOwned(runtime.wallpaperEngineOwnership)
                         if (folderPicker != null) throw UserFailure("请先完成文件夹选择")
-                        val rows = call.argument<List<Map<String, Any?>>>("items").orEmpty()
-                        val tasks = rows.map { row ->
-                            val id = row["id"] as? String ?: ""
-                            if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
-                            val title = (row["title"] as? String).orEmpty().take(250).ifBlank { "工坊 $id" }
-                            val type = DownloadType.parse(row["type"] as? String)
-                            if (type == DownloadType.WEB) {
-                                val rowTags = row["tags"] as? List<*>
-                                if (rowTags != null) {
-                                    val features = webWallpaperCapabilities(rowTags.filterIsInstance<String>())
-                                    WebWallpaperStore(app).setCapabilities(id, features.parallax, features.audio)
-                                }
-                            }
-                            DownloadTask(
-                                id,
-                                title,
-                                (row["estimate"] as? Number)?.toLong() ?: 0,
-                                (row["resolution"] as? String)?.take(32),
-                                type,
-                            )
-                        }
-                        if (tasks.isEmpty()) throw UserFailure("请选择作品")
+                        val resumeAll = call.argument<Boolean>("resumeAll") == true
+                        val resume = call.argument<Boolean>("resume") == true
                         val start = !runtime.busy
-                        val count = if (call.argument<Boolean>("resume") == true) runtime.queue.resume(tasks.single().id)
-                            else runtime.queue.enqueue(tasks)
+                        val count = if (resumeAll) {
+                            runtime.queue.resumeAll()
+                        } else {
+                            val rows = call.argument<List<Map<String, Any?>>>("items").orEmpty()
+                            val tasks = rows.map { row ->
+                                val id = row["id"] as? String ?: ""
+                                if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
+                                val title = (row["title"] as? String).orEmpty().take(250).ifBlank { "工坊 $id" }
+                                val type = DownloadType.parse(row["type"] as? String)
+                                if (type == DownloadType.WEB) {
+                                    val rowTags = row["tags"] as? List<*>
+                                    if (rowTags != null) {
+                                        val features = webWallpaperCapabilities(rowTags.filterIsInstance<String>())
+                                        WebWallpaperStore(app).setCapabilities(id, features.parallax, features.audio)
+                                    }
+                                }
+                                DownloadTask(
+                                    id,
+                                    title,
+                                    (row["estimate"] as? Number)?.toLong() ?: 0,
+                                    (row["resolution"] as? String)?.take(32),
+                                    type,
+                                )
+                            }
+                            if (tasks.isEmpty()) throw UserFailure("请选择作品")
+                            if (resume) {
+                                if (tasks.size != 1) throw UserFailure("请选择单个任务继续")
+                                runtime.queue.resume(tasks.first().id)
+                            } else runtime.queue.enqueue(tasks)
+                        }
                         if (start && count > 0) {
                             try {
                                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0)
@@ -355,6 +382,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         runtime.emit()
                         if (!saved) throw UserFailure("队列仅本次有效，请检查剩余空间")
                         count
+                    }
+                    "pauseDownload" -> {
+                        runtime.awaitRestoration()
+                        val all = call.argument<Boolean>("all") == true
+                        val job = if (all) runtime.pauseAll()
+                        else runtime.pause(call.argument<String>("id").orEmpty())
+                        job?.join()
+                        if (!runtime.persistence.saved()) throw UserFailure("队列未能保存，请检查剩余空间")
+                        Unit
                     }
                     "cancel" -> {
                         runtime.cancel(app, call.argument<String>("id").orEmpty())?.join()
@@ -418,19 +454,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             call.argument<String>("sort").orEmpty(), call.argument("days"),
             call.argument<List<String>>("required").orEmpty(), call.argument<List<String>>("excluded").orEmpty(),
             call.argument<Boolean>("mobileOnly") == true,
+            (call.argument<Int>("perPage") ?: 50).coerceIn(1, 100),
         )
         val app = applicationContext
         val existing = RuntimeState.session?.takeIf { it.ready }
-        val preferred = app.getSharedPreferences("steam_endpoints", Context.MODE_PRIVATE).getString("direct", null)
-        return withContext(Dispatchers.IO) {
-            val client = existing ?: SteamSession(preferred)
-            try {
-                steamRequest(client::ready) {
-                    withTimeout(45000) { client.queryWorkshop(request, anonymous = existing == null) }
+        if (existing != null) {
+            return withContext(Dispatchers.IO) {
+                steamRequest(existing::ready) {
+                    withTimeout(45000) { existing.queryWorkshop(request, anonymous = false) }
                 }
-            } finally {
-                if (existing == null) client.close()
             }
         }
+        return RuntimeState.queryAnonymousWorkshop(app, request)
     }
 }

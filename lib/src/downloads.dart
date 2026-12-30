@@ -59,7 +59,11 @@ void _confirm(BuildContext context, int count, {required bool resume}) {
   _dismiss?.cancel();
   _notice?.remove();
   final message = resume
-      ? (count == 0 ? '下载列表已更新' : '已继续下载 · $count 个作品')
+      ? (count == 0
+            ? '下载列表已更新'
+            : count == 1
+            ? '已继续下载'
+            : '已继续下载 · $count 个作品')
       : switch (count) {
           0 => '已在下载列表中',
           1 => '已加入下载列表',
@@ -119,8 +123,8 @@ void _confirm(BuildContext context, int count, {required bool resume}) {
   _notice = entry;
   Overlay.of(context, rootOverlay: true).insert(entry);
   _dismiss = Timer(const Duration(milliseconds: 1500), () {
-    entry.remove();
-    _notice = null;
+    if (entry.mounted) entry.remove();
+    if (identical(_notice, entry)) _notice = null;
   });
   if (count > 0) unawaited(HapticFeedback.lightImpact());
 }
@@ -130,7 +134,11 @@ Future<bool> _submit(BuildContext context, Map args) async {
   try {
     final count = await channel.invokeMethod<int>('download', args);
     if (context.mounted) {
-      _confirm(context, count ?? 0, resume: args['resume'] == true);
+      _confirm(
+        context,
+        count ?? 0,
+        resume: args['resume'] == true || args['resumeAll'] == true,
+      );
     }
     return true;
   } on PlatformException catch (e) {
@@ -209,7 +217,7 @@ class DownloadStatus extends StatelessWidget {
                             failed
                                 ? '下载失败'
                                 : paused
-                                ? '等待继续下载'
+                                ? '下载已暂停'
                                 : row['title'],
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -243,17 +251,83 @@ class DownloadStatus extends StatelessWidget {
 class DownloadList extends StatelessWidget {
   const DownloadList({super.key});
 
+  Future<void> _resumeAll(BuildContext context) async {
+    if (_blockUnowned(context)) return;
+    if (!canDownload(snapshot.value)) {
+      await account(context);
+      if (!context.mounted || !canDownload(snapshot.value)) return;
+    }
+    await _submit(context, {'resumeAll': true});
+  }
+
+  Future<void> _pauseAll(BuildContext context) async {
+    await command(context, 'pauseDownload', {'all': true});
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: snapshot,
     builder: (context, state, _) {
       final rows = downloads(state).toList();
       if (rows.isEmpty) return const Center(child: Text('暂无下载任务'));
-      return ListView.separated(
-        itemCount: rows.length,
-        separatorBuilder: (_, _) =>
-            const Divider(indent: 16, endIndent: 16, height: 1),
-        itemBuilder: (context, i) => _DownloadRow(rows[i], i),
+      final activeCount = rows
+          .where((r) => r['phase'] == 'running' || r['phase'] == 'waiting')
+          .length;
+      final pausedCount = rows.where((r) => r['phase'] == 'paused').length;
+      final anyPausing = rows.any(
+        (r) => r['pausing'] == true || r['cancelling'] == true,
+      );
+      final showBatchBar =
+          rows.length >= 2 && (activeCount > 0 || pausedCount > 0);
+      final colors = Theme.of(context).colorScheme;
+      return Column(
+        children: [
+          if (showBatchBar)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 12, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '共 ${rows.length} 个任务',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (activeCount > 0)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      onPressed: anyPausing ? null : () => _pauseAll(context),
+                      icon: const Icon(Icons.pause_rounded, size: 17),
+                      label: const Text('全部暂停'),
+                    ),
+                  if (pausedCount > 0)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      onPressed: anyPausing ? null : () => _resumeAll(context),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: const Text('全部继续'),
+                    ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: ListView.separated(
+              itemCount: rows.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(indent: 16, endIndent: 16, height: 1),
+              itemBuilder: (context, i) => _DownloadRow(rows[i], i),
+            ),
+          ),
+        ],
       );
     },
   );
@@ -281,6 +355,10 @@ class _DownloadRow extends StatelessWidget {
         },
       ],
     });
+  }
+
+  Future<void> pause(BuildContext context) async {
+    await command(context, 'pauseDownload', {'id': row['id']});
   }
 
   Future<void> remove(BuildContext context) async {
@@ -320,7 +398,9 @@ class _DownloadRow extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final failed = row['phase'] == 'failed';
     final paused = row['phase'] == 'paused';
+    final running = row['phase'] == 'running';
     final cancelling = row['cancelling'] == true;
+    final pausing = row['pausing'] == true;
     final waiting = row['phase'] == 'waiting';
     final progress = _progress(row);
     final speed = row['bytesPerSecond'] as int? ?? 0;
@@ -328,12 +408,13 @@ class _DownloadRow extends StatelessWidget {
     final transferring =
         progress != null &&
         progress < 1 &&
-        row['phase'] == 'running' &&
+        running &&
         !cancelling &&
+        !pausing &&
         row['transferring'] != false;
     final estimate = row['estimate'] as int? ?? 0;
     final label = paused
-        ? '等待继续下载'
+        ? '已暂停'
         : waiting && estimate > 0
         ? '等待下载 · 约 ${formatMB(estimate)}'
         : row['message'] as String;
@@ -352,6 +433,8 @@ class _DownloadRow extends StatelessWidget {
                 : Icon(
                     failed
                         ? Icons.error_outline
+                        : paused
+                        ? Icons.pause_circle_outline_rounded
                         : typeIcon(
                             row['type'] == 'scene'
                                 ? 'Scene'
@@ -359,7 +442,11 @@ class _DownloadRow extends StatelessWidget {
                                 ? 'Web'
                                 : 'Video',
                           ),
-                    color: failed ? colors.error : colors.primary,
+                    color: failed
+                        ? colors.error
+                        : paused
+                        ? colors.onSurfaceVariant
+                        : colors.primary,
                     size: 20,
                   ),
           ),
@@ -441,6 +528,12 @@ class _DownloadRow extends StatelessWidget {
               ],
             ),
           ),
+          if (running || waiting)
+            IconButton(
+              tooltip: '暂停下载',
+              icon: const Icon(Icons.pause_rounded, size: 20),
+              onPressed: cancelling || pausing ? null : () => pause(context),
+            ),
           if (failed || paused)
             IconButton(
               tooltip: paused ? '继续下载' : '重试下载',
@@ -452,7 +545,7 @@ class _DownloadRow extends StatelessWidget {
           IconButton(
             tooltip: failed ? '移除任务并删除下载进度' : '取消下载',
             icon: const Icon(Icons.close_rounded, size: 19),
-            onPressed: cancelling ? null : () => remove(context),
+            onPressed: cancelling || pausing ? null : () => remove(context),
           ),
         ],
       ),

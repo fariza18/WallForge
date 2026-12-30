@@ -16,12 +16,31 @@ typedef Results = ({List<WorkshopItem> items, int pages});
 
 class WorkshopRepository {
   static int _nextQuery = 0;
-  WorkshopRepository({Dio? client}) : _dio = client ?? _newDio();
 
+  WorkshopRepository({
+    Dio? client,
+    this.hedgeDelay = const Duration(milliseconds: 900),
+    this.preferredSource,
+    this.onSourceChanged,
+  }) : _dio = client ?? _newDio(),
+       _stickySource = preferredSource;
+
+  final Duration hedgeDelay;
+  final String? preferredSource;
+  final ValueChanged<String>? onSourceChanged;
+  String? _stickySource;
   bool _useSteam = false;
+  bool _lastOnline = false;
+  bool _steamFallbackToWeb = false;
   bool get _online => snapshot.value['auth'] == 'ready';
   bool get canPipeline => _useSteam && _online;
   final Dio _dio;
+
+  void _rememberSource(String source) {
+    if (_stickySource == source) return;
+    _stickySource = source;
+    onSourceChanged?.call(source);
+  }
 
   static Dio _newDio() {
     return Dio(
@@ -76,22 +95,31 @@ class WorkshopRepository {
     Filters filters,
     Ranking sort,
     int page,
-    CancelToken token,
-  ) async {
+    CancelToken token, {
+    int perPage = 50,
+  }) async {
     final required = filters.requiredTags, excluded = filters.excludedTags;
     if (filters.empty) return (items: <WorkshopItem>[], pages: 0);
     final clientOnly = sort == Ranking.votes || filters.mobileOnly;
-    if (page == 1) _useSteam = clientOnly || _online;
-    Future<Map> steam() async {
-      if (token.isCancelled) throw token.cancelError!;
+    final onlineNow = _online;
+    if (onlineNow != _lastOnline) _steamFallbackToWeb = false;
+    _lastOnline = onlineNow;
+    if (page == 1 && onlineNow) _steamFallbackToWeb = false;
+    _useSteam =
+        clientOnly ||
+        (onlineNow && !_steamFallbackToWeb) ||
+        _stickySource == 'steam';
+
+    Future<Map> steam(CancelToken activeToken) async {
+      if (activeToken.isCancelled) throw activeToken.cancelError!;
       final id = ++_nextQuery;
       var pending = true;
       unawaited(
-        token.whenCancel.then((_) async {
+        activeToken.whenCancel.then((_) async {
           if (pending) {
-            await channel.invokeMethod<void>('cancelWorkshopQuery', {
-              'requestId': id,
-            });
+            await channel
+                .invokeMethod<void>('cancelWorkshopQuery', {'requestId': id})
+                .catchError((Object _) {});
           }
         }),
       );
@@ -102,6 +130,7 @@ class WorkshopRepository {
             'requestId': id,
             'query': query,
             'page': page,
+            if (perPage != 50) 'perPage': perPage,
             'sort': sort.key,
             'days': sort.days,
             'mobileOnly': filters.mobileOnly,
@@ -109,9 +138,14 @@ class WorkshopRepository {
             'excluded': excluded,
           },
         );
-        if (token.isCancelled) throw token.cancelError!;
-        _useSteam = true;
-        return result!;
+        if (activeToken.isCancelled) throw activeToken.cancelError!;
+        if (result == null) {
+          throw PlatformException(
+            code: 'WORKSHOP_NETWORK',
+            message: '无法读取工坊作品',
+          );
+        }
+        return result;
       } finally {
         pending = false;
       }
@@ -122,7 +156,7 @@ class WorkshopRepository {
           final uri = Uri.https('steamcommunity.com', '/workshop/browse/', {
             'appid': '431960',
             'p': '$page',
-            'num_per_page': '50',
+            'num_per_page': '$perPage',
             'l': 'schinese',
             'browsesort': sort.key,
             if (sort.days != null) 'days': '${sort.days}',
@@ -135,59 +169,118 @@ class WorkshopRepository {
             cancelToken: webToken,
             options: Options(connectTimeout: const Duration(seconds: 5)),
           );
-          return compute(_decodeBrowse, (response.data!, sort, page));
+          final decoded = await compute(_decodeBrowse, (
+            response.data!,
+            sort,
+            page,
+          ));
+          if (webToken.isCancelled) throw webToken.cancelError!;
+          return decoded;
         });
 
-    Future<Map> steamFirst() async {
-      try {
-        return await steam();
-      } on PlatformException catch (e) {
-        if (clientOnly || token.isCancelled || e.code != 'WORKSHOP_NETWORK') {
-          rethrow;
-        }
-        final data = await community(token);
-        if (!token.isCancelled) _useSteam = false;
-        return data;
-      }
-    }
-
-    Map data;
-    if (_useSteam || clientOnly) {
-      data = await steamFirst();
-    } else {
-      final webToken = CancelToken();
-      final switchToSteam = Object();
-      void onLogin() {
-        if (!token.isCancelled && !webToken.isCancelled && _online) {
-          _useSteam = true;
-          webToken.cancel(switchToSteam);
-        }
-      }
-
-      if (page == 1) snapshot.addListener(onLogin);
-      unawaited(
-        token.whenCancel.then((_) {
-          if (!webToken.isCancelled) webToken.cancel();
-        }),
-      );
-      try {
-        data = await community(webToken);
-      } on DioException catch (e) {
-        if (token.isCancelled) rethrow;
-        if (CancelToken.isCancel(e) && identical(e.error, switchToSteam)) {
-          unawaited(logEvent(LogEvent.onlineQuery, page: page));
-          data = await steamFirst();
-        } else {
-          if (!canRetryCommunity(e)) rethrow;
-          data = await steam();
-        }
-      } on FormatException {
-        data = await steam();
-      } finally {
-        if (page == 1) snapshot.removeListener(onLogin);
-      }
-    }
     if (token.isCancelled) throw token.cancelError!;
+    final result = Completer<({Map data, bool fromSteam})>();
+    CancelToken? steamToken, webToken;
+    var oneFailed = false;
+    var usingLogin = onlineNow;
+    Timer? hedge;
+
+    void cancelAttempts() {
+      hedge?.cancel();
+      steamToken?.cancel();
+      webToken?.cancel();
+      steamToken = webToken = null;
+    }
+
+    void start(bool fromSteam) {
+      if (result.isCompleted || token.isCancelled) return;
+      if (fromSteam ? steamToken != null : clientOnly || webToken != null) {
+        return;
+      }
+      final attempt = CancelToken();
+      bool obsolete() =>
+          result.isCompleted || attempt.isCancelled || token.isCancelled;
+      if (fromSteam) {
+        steamToken = attempt;
+        _useSteam = true;
+      } else {
+        webToken = attempt;
+      }
+      final request = fromSteam ? steam(attempt) : community(attempt);
+      unawaited(
+        request.then(
+          (value) {
+            if (obsolete()) return;
+            result.complete((data: value, fromSteam: fromSteam));
+          },
+          onError: (Object error, StackTrace stack) {
+            if (obsolete()) return;
+            // A rejected hedge must not cancel an already running primary.
+            final otherStarted = (fromSteam ? webToken : steamToken) != null;
+            final retryable = fromSteam
+                ? error is PlatformException && error.code == 'WORKSHOP_NETWORK'
+                : error is FormatException ||
+                      (error is DioException && canRetryCommunity(error));
+            if (clientOnly || oneFailed || (!otherStarted && !retryable)) {
+              result.completeError(error, stack);
+              return;
+            }
+            oneFailed = true;
+            hedge?.cancel();
+            if (!otherStarted) start(!fromSteam);
+          },
+        ),
+      );
+    }
+
+    void startPreferred(bool preferSteam) {
+      start(preferSteam);
+      if (!clientOnly &&
+          hedgeDelay > Duration.zero &&
+          (preferSteam || !_steamFallbackToWeb)) {
+        hedge = Timer(hedgeDelay, () => start(!preferSteam));
+      }
+    }
+
+    void onLogin() {
+      if (usingLogin || !_online || token.isCancelled || result.isCompleted) {
+        return;
+      }
+      usingLogin = true;
+      _lastOnline = true;
+      cancelAttempts();
+      oneFailed = false;
+      unawaited(logEvent(LogEvent.onlineQuery, page: page));
+      startPreferred(true);
+    }
+
+    if (!onlineNow) snapshot.addListener(onLogin);
+    unawaited(
+      token.whenCancel.then((error) {
+        if (result.isCompleted) return;
+        cancelAttempts();
+        result.completeError(error, StackTrace.current);
+      }),
+    );
+    startPreferred(_useSteam);
+    final Map data;
+    try {
+      final winner = await result.future;
+      if (token.isCancelled) throw token.cancelError!;
+      data = winner.data;
+      _useSteam = winner.fromSteam;
+      if (_useSteam) {
+        steamToken = null;
+        _steamFallbackToWeb = false;
+      } else {
+        webToken = null;
+        _steamFallbackToWeb = _online;
+      }
+      if (!clientOnly) _rememberSource(_useSteam ? 'steam' : 'web');
+    } finally {
+      if (!onlineNow) snapshot.removeListener(onLogin);
+      cancelAttempts();
+    }
     final creators = <String, String>{};
     for (final creator in data['creator_player_link_details'] ?? []) {
       final person = creator['public_data'];

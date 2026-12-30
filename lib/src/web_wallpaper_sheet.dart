@@ -48,7 +48,7 @@ class WebWallpaperActions extends StatelessWidget {
         tooltip: '设置轻幕壁纸',
         onPressed: () =>
             showWebWallpaperSheet(context, item, coverFuture: coverFuture),
-        icon: const Icon(Icons.language_rounded, size: 20),
+        icon: const Icon(Icons.wallpaper_rounded, size: 20),
       ),
     ],
   );
@@ -92,9 +92,9 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
       state['activeType'] == 'web' &&
       state['id'] != id;
 
-  int get currentFps => draftFps ?? (state['fps'] as int? ?? 60);
+  int get currentFps => draftFps ?? (state['fps'] as int? ?? 30);
   double get currentScale =>
-      draftScale ?? (state['scale'] as num? ?? 1).toDouble();
+      draftScale ?? (state['scale'] as num? ?? 0.75).toDouble();
   int get currentRotation {
     final value = draftRotation ?? (state['rotation'] as num? ?? 0).toInt();
     return value == 90 || value == 180 || value == 270 ? value : 0;
@@ -372,20 +372,19 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
         state['activeType'] == 'web' &&
         state['id'] == id;
     await flush();
-    final result = await channel.invokeMapMethod<Object?, Object?>(
-      'webWallpaperPreview',
-      {
-        'id': id,
-        'fps': currentFps,
-        'scale': currentScale,
-        'rotation': currentRotation,
-        'frameMode': currentFrameMode,
-        'zoom': currentZoom,
-        'panX': currentPanX,
-        'panY': currentPanY,
-        'networkMode': currentNetworkMode,
-      },
-    );
+    final result = await channel
+        .invokeMapMethod<Object?, Object?>('webWallpaperPreview', {
+          'id': id,
+          'fps': currentFps,
+          'scale': currentScale,
+          'rotation': currentRotation,
+          'frameMode': currentFrameMode,
+          'zoom': currentZoom,
+          'panX': currentPanX,
+          'panY': currentPanY,
+          'networkMode': currentNetworkMode,
+        })
+        .whenComplete(() => wallpaperRevision.value++);
     final applied = result?['applied'] == true;
     final rawRotation = result?['rotation'];
     final returnedRotation =
@@ -525,13 +524,15 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
                     onPressed: busy
                         ? null
                         : () => perform(() async {
-                            setState(
-                              () => values = {
+                            setState(() {
+                              values = {
                                 for (final p in properties)
                                   if (p['default'] != null)
                                     p['key'] as String: p['default'] as Object,
-                              },
-                            );
+                              };
+                              valuesDirty = true;
+                              valuesRevision++;
+                            });
                             await flush();
                           }),
                     child: const Text('恢复默认'),

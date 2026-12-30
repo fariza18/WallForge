@@ -6,8 +6,8 @@ import org.json.JSONObject
 
 internal data class WebWallpaperConfig(
     val id: String? = null,
-    val fps: Int = 60,
-    val scale: Double = 1.0,
+    val fps: Int = 30,
+    val scale: Double = 0.75,
     val rotation: Int = 0,
     val frameMode: String = "adaptive",
     val zoom: Double = 1.0,
@@ -69,14 +69,15 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
 
     private fun data() = runCatching { JSONObject(storage.read()) }.getOrElse { JSONObject() }
 
-    fun get(id: String? = null): WebWallpaperConfig = synchronized(lock) {
-        val data = data()
+    fun get(id: String? = null): WebWallpaperConfig = synchronized(lock) { config(data(), id) }
+
+    private fun config(data: JSONObject, id: String?): WebWallpaperConfig {
         val selected = data.optString("id").takeIf(VideoLibrary::validId)
         val work = data.optJSONObject("works")?.optJSONObject(id ?: selected.orEmpty()) ?: JSONObject()
-        WebWallpaperConfig(
+        return WebWallpaperConfig(
             selected,
-            data.optInt("fps", 60).takeIf { it in setOf(30, 60) } ?: 60,
-            data.optDouble("scale", 1.0).takeIf { it in setOf(1.0, 0.75, 0.5) } ?: 1.0,
+            data.optInt("fps", 30).takeIf { it in setOf(30, 60) } ?: 30,
+            data.optDouble("scale", 0.75).takeIf { it in setOf(1.0, 0.75, 0.5) } ?: 0.75,
             normalizeRotation(data.optInt("rotation", 0)),
             work.optString("frameMode").takeIf { it in setOf("adaptive", "wide16x9") } ?: "adaptive",
             work.optDouble("zoom", 1.0).validOrDefault(1.0..2.5, 1.0),
@@ -95,7 +96,12 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
     fun snapshot(id: String): WebWallpaperSnapshot = synchronized(lock) {
         val data = data()
         val hadWork = data.optJSONObject("works")?.has(id) == true
-        WebWallpaperSnapshot(get(), get(id), hadWork)
+        WebWallpaperSnapshot(config(data, null), config(data, id), hadWork)
+    }
+
+    fun runtimeState(id: String): Pair<WebWallpaperConfig, Map<String, Any>> = synchronized(lock) {
+        val data = data()
+        config(data, id) to values(data, id)
     }
 
     fun restore(snapshot: WebWallpaperSnapshot, id: String) = synchronized(lock) {
@@ -202,9 +208,10 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
         publish(id)
     }
 
-    fun values(id: String): Map<String, Any> = synchronized(lock) {
-        data().optJSONObject("properties")?.optJSONObject(id)?.toPlainMap().orEmpty()
-    }
+    fun values(id: String): Map<String, Any> = synchronized(lock) { values(data(), id) }
+
+    private fun values(data: JSONObject, id: String) =
+        data.optJSONObject("properties")?.optJSONObject(id)?.toPlainMap().orEmpty()
 
     fun setValues(id: String, values: Map<String, Any>) {
         if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")

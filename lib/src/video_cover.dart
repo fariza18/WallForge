@@ -100,9 +100,26 @@ Future<String?> backfillCover(
   }
 }
 
+class LibraryGroups {
+  LibraryGroups(List<Map> rows) {
+    for (final (index, row) in rows.indexed) {
+      if (row['path'] case final String path) paths.add(path);
+      final type = row['type'] as String? ?? 'video';
+      (indices[type] ??= []).add(index);
+      final size = row['size'] as int? ?? -1;
+      if (size >= 0) bytes[type] = (bytes[type] ?? 0) + size;
+    }
+  }
+
+  final paths = <String>{};
+  final indices = <String, List<int>>{};
+  final bytes = <String, int>{};
+}
+
 class VideoCovers {
   VideoCovers(this.rows, {this.lookup = WorkshopRepository.previewUrls});
   final List<Map> rows;
+  late final groups = LibraryGroups(rows);
   final Future<Map<String, String>> Function(List<String>) lookup;
   final _lookups = <int, Future<Map<String, String>>>{};
   final _covers = <String, Future<String?>>{};

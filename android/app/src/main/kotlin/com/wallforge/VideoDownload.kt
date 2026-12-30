@@ -15,13 +15,31 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLongArray
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
 private data class Authorization(val manifestId: Long, val code: ULong, val servers: List<Server>)
+
+internal class WebDownloadProgress(
+    fileCount: Int,
+    private val total: Long,
+    private val report: suspend (Long, Long) -> Unit,
+) {
+    private val updates = Mutex()
+    private val progress = LongArray(fileCount)
+    private var aggregate = 0L
+
+    suspend fun update(index: Int, written: Long) = updates.withLock {
+        // A failed file verification resets only that file's contribution.
+        aggregate += written - progress[index]
+        progress[index] = written
+        report(aggregate, total)
+    }
+}
 
 internal class SpeedMonitor {
     private var slowWindows = 0
@@ -105,9 +123,6 @@ internal class VideoDownload(
     private val secureChunks = AtomicInteger()
     @Volatile private var lastNode: NodeLabel? = null
     val source get() = lastNode
-    val protocols: String get() = listOfNotNull(
-        "HTTP".takeIf { localChunks.get() > 0 }, "HTTPS".takeIf { secureChunks.get() > 0 },
-    ).joinToString(" + ")
 
     private suspend fun authorizeNode(host: String): NodeGrant {
         if (!session.ready) throw SteamLinkLost("Steam 连接已断开，请重试下载")
@@ -381,8 +396,7 @@ internal class VideoDownload(
                 try {
                     routing.transfer(nodes.provenServer()) { resourceNodes ->
                     nodes = resourceNodes
-                    val progress = AtomicLongArray(files.size)
-                    val lastReported = java.util.concurrent.atomic.AtomicLong()
+                    val progress = WebDownloadProgress(files.size, total, report)
                     val limiter = Semaphore(6)
                     val blockLimiter = Semaphore(MAX_VIDEO_READS)
                     coroutineScope {
@@ -391,15 +405,12 @@ internal class VideoDownload(
                                 limiter.withPermit {
                                     currentCoroutineContext().ensureActive()
                                     val target = WebPaths.resolve(folder, names[index])
-                                    if (!target.parentFile!!.isDirectory && !target.parentFile!!.mkdirs()) {
+                                    val parent = target.parentFile!!
+                                    if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
                                         throw UserFailure("无法创建网页资源目录")
                                     }
                                     write(file, target, { written, _ ->
-                                        progress.set(index, written)
-                                        var aggregate = 0L
-                                        for (i in 0 until progress.length()) aggregate += progress[i]
-                                        val monotonic = lastReported.updateAndGet { maxOf(it, aggregate) }
-                                        report(monotonic.coerceAtMost(total), total)
+                                        progress.update(index, written)
                                     }, ContentStage.WEB) { chunk, server, grant ->
                                         blockLimiter.withPermit {
                                             endpoints.read(server, chunk, this) { client, block, buffers ->

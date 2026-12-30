@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'filters.dart';
+import 'workshop_page_dock.dart';
 import 'theme.dart';
 
 const quickTypes = {'': '全部', ...types};
@@ -37,25 +38,9 @@ class BrowseControls extends StatelessWidget {
         : null;
   }
 
-  Map<String, String> get extraLabels {
-    final extras = <String, String>{
-      if (filters.mobileOnly) mobileLabel: mobileLabel,
-    };
-    for (final group in groups.entries) {
-      if (group.value == types && quickTypes.containsKey(quickType)) continue;
-      final picked = filters.inGroup(group.value);
-      if (picked.length == group.value.length) continue;
-      extras[group.key] = picked.length == 1
-          ? group.value[picked.single]!
-          : '${group.key} ${picked.length} 项';
-    }
-    return extras;
-  }
-
   @override
   Widget build(BuildContext context) {
     final type = quickType;
-    final extras = extraLabels;
     void replaceGroup(Map<String, String> group, Iterable<String> values) {
       changeFilters(
         Filters(
@@ -68,31 +53,6 @@ class BrowseControls extends StatelessWidget {
         ),
       );
     }
-
-    final chips = Row(
-      spacing: 6,
-      children: [
-        for (final extra in extras.entries)
-          InputChip(
-            label: Text(
-              extra.value,
-              style: TextStyle(fontSize: showSearch ? 13 : 12),
-            ),
-            backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-            side: BorderSide.none,
-            deleteIcon: const Icon(Icons.close_rounded, size: 16),
-            onDeleted: () {
-              if (extra.key == mobileLabel) {
-                changeFilters(filters.withMobile(false));
-              } else {
-                final group = groups[extra.key]!;
-                replaceGroup(group, group.keys);
-              }
-            },
-            onPressed: adjust,
-          ),
-      ],
-    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -156,130 +116,293 @@ class BrowseControls extends StatelessWidget {
                           ),
                         ),
                       ),
-                    if (!showSearch && extras.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      chips,
-                    ],
                   ],
                 ),
               ),
             ),
-            Builder(
-              builder: (buttonContext) {
-                final colors = Theme.of(buttonContext).colorScheme;
-                return Tooltip(
-                  message: '排序',
-                  child: InkWell(
-                    splashFactory: NoSplash.splashFactory,
-                    splashColor: Colors.transparent,
-                    highlightColor: Colors.transparent,
-                    hoverColor: Colors.transparent,
-                    focusColor: Colors.transparent,
-                    onTap: () async {
-                      final box = buttonContext.findRenderObject() as RenderBox;
-                      final overlay =
-                          Overlay.of(buttonContext).context.findRenderObject()
-                              as RenderBox;
-                      final position = RelativeRect.fromRect(
-                        Rect.fromPoints(
-                          box.localToGlobal(
-                            Offset(0, box.size.height),
-                            ancestor: overlay,
-                          ),
-                          box.localToGlobal(
-                            box.size.bottomRight(Offset.zero),
-                            ancestor: overlay,
-                          ),
-                        ),
-                        Offset.zero & overlay.size,
-                      );
-                      final picked = await showMenu<Ranking>(
-                        context: buttonContext,
-                        position: position,
-                        initialValue: sort,
-                        color: colors.surfaceContainerHigh,
-                        elevation: 0,
-                        clipBehavior: Clip.antiAlias,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          side: BorderSide(color: colors.outlineVariant),
-                        ),
-                        items: [
-                          for (final r in Ranking.values)
-                            PopupMenuItem(
-                              value: r,
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      r.label,
-                                      style: TextStyle(
-                                        color: r == sort
-                                            ? colors.primary
-                                            : colors.onSurface,
-                                      ),
-                                    ),
-                                  ),
-                                  if (r == sort)
-                                    Icon(
-                                      Icons.check_rounded,
-                                      color: colors.primary,
-                                      size: 18,
-                                    ),
-                                ],
-                              ),
-                            ),
-                        ],
-                      );
-                      if (picked != null && buttonContext.mounted) {
-                        changeSort(picked);
-                      }
-                    },
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: showSearch ? 12 : 9,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            switch (sort) {
-                              Ranking.year => '近一年热门',
-                              Ranking.month => '近一月热门',
-                              Ranking.week => '近一周热门',
-                              Ranking.day => '近一天热门',
-                              _ => sort.label,
-                            },
-                            style: TextStyle(
-                              color: colors.onSurfaceVariant,
-                              fontSize: 13,
-                            ),
-                          ),
-                          Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 20,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
+            _SortDropdownButton(
+              sort: sort,
+              compact: !showSearch,
+              onSelected: changeSort,
             ),
           ],
         ),
-        if (showSearch && extras.isNotEmpty)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: chips,
-            ),
-          ),
         if (showSearch) const SizedBox(height: 4),
       ],
+    );
+  }
+}
+
+class _SortDropdownButton extends StatefulWidget {
+  const _SortDropdownButton({
+    required this.sort,
+    required this.compact,
+    required this.onSelected,
+  });
+
+  final Ranking sort;
+  final bool compact;
+  final ValueChanged<Ranking> onSelected;
+
+  @override
+  State<_SortDropdownButton> createState() => _SortDropdownButtonState();
+}
+
+class _SortDropdownButtonState extends State<_SortDropdownButton> {
+  bool _open = false;
+
+  String get _shortLabel => switch (widget.sort) {
+    Ranking.year => '近一年热门',
+    Ranking.month => '近一月热门',
+    Ranking.week => '近一周热门',
+    Ranking.day => '近一天热门',
+    _ => widget.sort.label,
+  };
+
+  Future<void> _openMenu() async {
+    if (_open) return;
+    final box = context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return;
+    final rect = Rect.fromPoints(
+      box.localToGlobal(Offset.zero, ancestor: overlay),
+      box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
+    );
+    setState(() => _open = true);
+    try {
+      final picked = await Navigator.of(context).push<Ranking>(
+        _SortDropdownRoute(anchor: rect, selected: widget.sort),
+      );
+      if (picked != null && mounted) widget.onSelected(picked);
+    } finally {
+      if (mounted) setState(() => _open = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: '排序',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _openMenu,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: widget.compact ? 8 : 11,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _shortLabel,
+                  style: TextStyle(
+                    color: _open ? colors.primary : colors.onSurfaceVariant,
+                    fontSize: 13,
+                    fontWeight: _open ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                AnimatedRotation(
+                  turns: _open ? 0.5 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 19,
+                    color: _open ? colors.primary : colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SortDropdownRoute extends PopupRoute<Ranking> {
+  _SortDropdownRoute({required this.anchor, required this.selected});
+
+  final Rect anchor;
+  final Ranking selected;
+  CurvedAnimation? _curvedAnimation;
+
+  @override
+  Color? get barrierColor => Colors.black.withValues(alpha: 0.08);
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String get barrierLabel => '关闭排序菜单';
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 200);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 140);
+
+  @override
+  void dispose() {
+    _curvedAnimation?.dispose();
+    _curvedAnimation = null;
+    super.dispose();
+  }
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final screen = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    const margin = 12.0;
+    final maxMenuWidth = (screen.width - padding.horizontal - margin * 2)
+        .clamp(140.0, 192.0);
+    final minTop = padding.top + margin;
+    final maxTop = (screen.height - padding.bottom - 160).clamp(
+      minTop,
+      screen.height,
+    );
+    final top = (anchor.bottom + 6).clamp(minTop, maxTop);
+    final maxHeight = (screen.height - padding.bottom - top - margin).clamp(
+      120.0,
+      380.0,
+    );
+    final minRight = padding.right + margin;
+    final maxRight = (screen.width - padding.left - maxMenuWidth - margin)
+        .clamp(minRight, screen.width);
+    final right = (screen.width - anchor.right).clamp(minRight, maxRight);
+
+    if (_curvedAnimation?.parent != animation) {
+      _curvedAnimation?.dispose();
+      _curvedAnimation = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+    }
+    final curved = _curvedAnimation!;
+
+    return Stack(
+      children: [
+        Positioned(
+          top: top,
+          right: right,
+          child: FadeTransition(
+              opacity: curved,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, -0.06),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: ScaleTransition(
+                  alignment: Alignment.topRight,
+                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+                  child: Material(
+                    elevation: dark ? 10 : 8,
+                    shadowColor: Colors.black.withValues(
+                      alpha: dark ? 0.55 : 0.16,
+                    ),
+                    color: dark ? colors.surfaceContainer : colors.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(
+                        color: colors.outlineVariant.withValues(
+                          alpha: dark ? 0.65 : 0.9,
+                        ),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: maxMenuWidth,
+                        maxWidth: maxMenuWidth,
+                        maxHeight: maxHeight,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(6),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final r in Ranking.values)
+                              _SortOptionTile(
+                                label: r.label,
+                                selected: r == selected,
+                                onTap: () => Navigator.of(context).pop(r),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SortOptionTile extends StatelessWidget {
+  const _SortOptionTile({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: selected
+          ? colors.primaryContainer.withValues(alpha: 0.85)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(11),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? colors.onPrimaryContainer
+                        : colors.onSurface,
+                  ),
+                ),
+              ),
+              if (selected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 17,
+                  color: colors.primary,
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -321,7 +444,6 @@ class BrowseSearch extends StatelessWidget {
                   fontSize: font,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
-                fillColor: Theme.of(context).colorScheme.surface,
                 prefixIconConstraints: iconBox,
                 suffixIconConstraints: iconBox,
                 prefixIcon: IconButton(
@@ -350,6 +472,7 @@ class BrowseSearch extends StatelessWidget {
           tooltip: '筛选作品',
           onPressed: adjust,
           style: IconButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onPrimary,
             padding: EdgeInsets.zero,
             minimumSize: Size.square(side),
             fixedSize: Size.square(side),
@@ -373,7 +496,7 @@ class BrowsePlaceholderCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: scheme.surface,
+        color: scheme.surfaceContainer,
         borderRadius: BorderRadius.circular(18),
       ),
       child: Center(
@@ -396,6 +519,8 @@ class BrowseFooterSliver extends StatelessWidget {
     required this.error,
     required this.onRetry,
     required this.onReset,
+    this.paged = false,
+    this.hasOtherPages = false,
   });
 
   final bool loading;
@@ -404,28 +529,36 @@ class BrowseFooterSliver extends StatelessWidget {
   final String? error;
   final VoidCallback onRetry;
   final VoidCallback onReset;
+  final bool paged;
+  final bool hasOtherPages;
 
   @override
   Widget build(BuildContext context) {
-    if (!loading && empty && (error != null || !more)) {
+    const pagedBottom = WorkshopPageDock.occupiedHeight + 16;
+    if (!loading && empty && (error != null || !more || paged)) {
       return SliverFillRemaining(
         hasScrollBody: false,
-        child: error != null
-            ? StatusView(Icons.cloud_off_rounded, error!, '重试', onRetry)
-            : StatusView(
-                Icons.search_off_rounded,
-                '没有匹配的作品',
-                '重置搜索和筛选',
-                onReset,
-              ),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: paged ? pagedBottom : 0),
+          child: error != null
+              ? StatusView(Icons.cloud_off_rounded, error!, '重试', onRetry)
+              : StatusView(
+                  Icons.search_off_rounded,
+                  paged && (more || hasOtherPages) ? '本页没有匹配的作品' : '没有匹配的作品',
+                  '重置搜索和筛选',
+                  onReset,
+                ),
+        ),
       );
     }
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.fromLTRB(20, 20, 20, paged ? pagedBottom : 20),
         child: Center(
           child: loading
-              ? const CircularProgressIndicator()
+              ? (paged && empty
+                    ? const SizedBox.shrink()
+                    : const CircularProgressIndicator())
               : error != null
               ? Column(
                   children: [
@@ -433,6 +566,8 @@ class BrowseFooterSliver extends StatelessWidget {
                     TextButton(onPressed: onRetry, child: const Text('重试')),
                   ],
                 )
+              : paged
+              ? const SizedBox.shrink()
               : more
               ? TextButton(onPressed: onRetry, child: const Text('加载更多'))
               : Text(

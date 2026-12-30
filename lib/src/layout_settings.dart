@@ -6,21 +6,38 @@ import 'services/bridge.dart';
 
 enum OrientationPreference { system, portrait, landscape }
 
+enum BrowseMode { infinite, paged }
+
 class BrowseLayoutSettings {
   const BrowseLayoutSettings({
     this.orientation = OrientationPreference.system,
     this.portraitColumns = 3,
     this.landscapeColumns = 4,
+    this.browseMode = BrowseMode.infinite,
   });
 
   final OrientationPreference orientation;
   final int portraitColumns;
   final int landscapeColumns;
+  final BrowseMode browseMode;
+
+  BrowseLayoutSettings copyWith({
+    OrientationPreference? orientation,
+    int? portraitColumns,
+    int? landscapeColumns,
+    BrowseMode? browseMode,
+  }) => BrowseLayoutSettings(
+    orientation: orientation ?? this.orientation,
+    portraitColumns: portraitColumns ?? this.portraitColumns,
+    landscapeColumns: landscapeColumns ?? this.landscapeColumns,
+    browseMode: browseMode ?? this.browseMode,
+  );
 
   Map<String, Object> toMap() => {
     'orientation': orientation.name,
     'portraitColumns': portraitColumns,
     'landscapeColumns': landscapeColumns,
+    'browseMode': browseMode.name,
   };
 
   factory BrowseLayoutSettings.fromMap(Map map) => BrowseLayoutSettings(
@@ -34,6 +51,10 @@ class BrowseLayoutSettings {
     landscapeColumns: [2, 3, 4, 5, 6].contains(map['landscapeColumns'])
         ? map['landscapeColumns'] as int
         : 4,
+    browseMode: BrowseMode.values.firstWhere(
+      (value) => value.name == map['browseMode'],
+      orElse: () => BrowseMode.infinite,
+    ),
   );
 }
 

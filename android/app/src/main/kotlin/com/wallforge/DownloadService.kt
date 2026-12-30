@@ -76,6 +76,7 @@ class DownloadService : Service() {
         worker = runtime.scope.launch {
             try {
                 while (isActive) {
+                    if (queue.current == null) runtime.persistence.saved()
                     val task = queue.current ?: break
                     queue.status("正在准备下载")
                     publish(task)
@@ -105,7 +106,22 @@ class DownloadService : Service() {
                     runtime.downloadJob = job
                     // The writer must leave the staging directory before stop() makes it resumable.
                     withContext(NonCancellable) { job.join() }
-                    if (!isActive && !task.published && !task.cancelledByUser) break
+                    if (!isActive && !task.published && !task.cancelledByUser && !task.pausedByUser) break
+                    if (task.pausedByUser && !task.cancelledByUser && !task.published) {
+                        val toFront = task.pauseToFront
+                        val pauseDone = task.pauseCompletion
+                        task.pauseCompletion = null
+                        runtime.downloadJob = null
+                        task.log(Diagnostic(Event.STOP, ms = elapsedMs(started), network = network(),
+                            written = task.written, total = task.total))
+                        queue.finishPaused(task, toFront = toFront)
+                        withContext(NonCancellable) {
+                            runtime.persistence.saved()
+                            pauseDone?.complete(Unit)
+                        }
+                        runtime.emit()
+                        continue
+                    }
                     if (task.cancelledByUser && !task.published) {
                         task.log(Diagnostic(Event.READ_STOPPED, ms = elapsedMs(task.cancelStarted!!)))
                         val cleanupStart = System.nanoTime()
@@ -182,8 +198,7 @@ class DownloadService : Service() {
         }
     }
 
-    private fun route(protocols: String = "") =
-        listOfNotNull(network().label, protocols.ifEmpty { null }).joinToString(" · ")
+    private fun route() = network().label
 
     private suspend fun sample(task: DownloadTask, download: VideoDownload, initial: Long) {
         var last = 0L
@@ -199,7 +214,7 @@ class DownloadService : Service() {
             val sampleBytes = received
             val speed = rate.sample(now, sampleBytes, written)
             val activeNetwork = network()
-            task.route = route(download.protocols)
+            task.route = route()
             val previous = task.message
             queue.status(when {
                 !rate.stalled -> "正在下载"
@@ -309,7 +324,7 @@ class DownloadService : Service() {
                             task.transferring = true
                             task.restored = false
                             queue.status(if (written == total) "正在校验" else "正在下载")
-                            task.route = route(download.protocols)
+                            task.route = route()
                             task.total = total
                             when (transferSamplerAction(written, total, sampler?.isActive == true)) {
                                 TransferSamplerAction.START ->
@@ -347,6 +362,13 @@ class DownloadService : Service() {
         }) { withDownloadWakeLock { install() } }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        queue.current?.log(Diagnostic(Event.STOP, Fault.DISCONNECTED))
+        // Keep the worker alive until the writer has stopped and its final snapshot is durable.
+        if (worker?.isActive == true) runtime.pauseAll() else stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         queue.current?.log(Diagnostic(Event.STOP, Fault.TIMEOUT))
         worker?.cancel()
@@ -359,7 +381,7 @@ class DownloadService : Service() {
 }
 
 internal fun DownloadTask.noticeText(percent: Int): String {
-    if (!transferring || total <= 0 || written == total || cancelledByUser) return message
+    if (!transferring || total <= 0 || written == total || cancelledByUser || pausedByUser) return message
     val status = if (message == "正在下载") String.format(Locale.ROOT, "%.2f MB/s", speed / 1e6) else message
     return "$percent% · $status"
 }

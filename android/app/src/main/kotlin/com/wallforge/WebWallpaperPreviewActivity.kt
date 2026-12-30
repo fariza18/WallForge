@@ -1,7 +1,6 @@
 package com.wallforge
 
 import android.app.Activity
-import android.app.WallpaperManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color

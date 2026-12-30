@@ -160,6 +160,7 @@ class _MovieControlsState extends State<MovieControls>
   bool menuOpen = false;
   bool locked = false;
   bool scrubbing = false;
+  final preview = MovieSeekPreview();
   PlayerState? beforeHold;
 
   @override
@@ -191,6 +192,7 @@ class _MovieControlsState extends State<MovieControls>
     WidgetsBinding.instance.removeObserver(this);
     hideTimer?.cancel();
     playing.cancel();
+    preview.dispose();
     super.dispose();
   }
 
@@ -199,6 +201,7 @@ class _MovieControlsState extends State<MovieControls>
     if (!visible ||
         menuOpen ||
         scrubbing ||
+        preview.dragging ||
         beforeHold != null ||
         !player.state.playing && !locked) {
       return;
@@ -210,11 +213,27 @@ class _MovieControlsState extends State<MovieControls>
   }
 
   void toggleLock() {
+    preview.show(null);
     setState(() {
       locked = !locked;
       scrubbing = false;
       visible = true;
     });
+    scheduleHide();
+  }
+
+  void previewSwipe(Duration? position) {
+    preview.show(position);
+    if (position == null) {
+      scheduleHide();
+    } else if (!visible) {
+      setState(() => visible = true);
+    }
+  }
+
+  void seek(Duration target) {
+    preview.waitForPosition(player.stream.position, target);
+    unawaited(player.seek(target));
     scheduleHide();
   }
 
@@ -238,9 +257,10 @@ class _MovieControlsState extends State<MovieControls>
   void skip(int seconds) {
     final state = player.state;
     if (state.duration <= Duration.zero) return;
-    final target = state.position + Duration(seconds: seconds);
+    final target =
+        (preview.value ?? state.position) + Duration(seconds: seconds);
     final ms = target.inMilliseconds.clamp(0, state.duration.inMilliseconds);
-    unawaited(player.seek(Duration(milliseconds: ms)));
+    seek(Duration(milliseconds: ms));
   }
 
   @override
@@ -276,6 +296,10 @@ class _MovieControlsState extends State<MovieControls>
               },
               startHold: startHold,
               stopHold: stopHold,
+              position: () => preview.value ?? player.state.position,
+              duration: () => player.state.duration,
+              onSeekPreview: previewSwipe,
+              onSeek: seek,
             ),
             IgnorePointer(
               ignoring: !show,
@@ -391,13 +415,20 @@ class _MovieControlsState extends State<MovieControls>
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _Timeline(
-          player: player,
-          visible: show,
-          onDrag: (dragging) {
-            setState(() => scrubbing = dragging);
-            scheduleHide();
-          },
+        ValueListenableBuilder<Duration?>(
+          valueListenable: preview,
+          builder: (context, position, _) => _Timeline(
+            player: player,
+            visible: show,
+            preview: position,
+            onPreview: preview.show,
+            onSeek: seek,
+            onDrag: (dragging) {
+              if (dragging) preview.show(null);
+              setState(() => scrubbing = dragging);
+              scheduleHide();
+            },
+          ),
         ),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),
@@ -490,22 +521,20 @@ class _MovieControlsState extends State<MovieControls>
   );
 }
 
-class _Timeline extends StatefulWidget {
+class _Timeline extends StatelessWidget {
   const _Timeline({
     required this.player,
     required this.visible,
+    required this.preview,
+    required this.onPreview,
+    required this.onSeek,
     required this.onDrag,
   });
   final Player player;
   final bool visible;
+  final Duration? preview;
+  final ValueChanged<Duration> onPreview, onSeek;
   final ValueChanged<bool> onDrag;
-
-  @override
-  State<_Timeline> createState() => _TimelineState();
-}
-
-class _TimelineState extends State<_Timeline> {
-  double? preview;
 
   String timestamp(Duration time) {
     String two(int n) => n.toString().padLeft(2, '0');
@@ -515,17 +544,15 @@ class _TimelineState extends State<_Timeline> {
 
   @override
   Widget build(BuildContext context) {
-    final player = widget.player;
     return StreamBuilder<Duration>(
       stream: player.stream.duration,
       initialData: player.state.duration,
       builder: (_, length) => StreamBuilder<Duration>(
-        stream: widget.visible ? player.stream.position : null,
+        stream: visible ? player.stream.position : null,
         builder: (context, _) {
           final total = length.requireData.inMilliseconds.toDouble();
-          final value =
-              (preview ?? player.state.position.inMilliseconds.toDouble())
-                  .clamp(0.0, total);
+          final position = preview ?? player.state.position;
+          final value = position.inMilliseconds.toDouble().clamp(0.0, total);
           return DefaultTextStyle(
             style: Theme.of(context).textTheme.bodySmall!.copyWith(
               color: Colors.white,
@@ -547,14 +574,12 @@ class _TimelineState extends State<_Timeline> {
                     child: Slider(
                       value: value,
                       max: total,
-                      onChangeStart: (_) => widget.onDrag(true),
-                      onChanged: (v) => setState(() => preview = v),
+                      onChangeStart: (_) => onDrag(true),
+                      onChanged: (v) =>
+                          onPreview(Duration(milliseconds: v.round())),
                       onChangeEnd: (v) {
-                        unawaited(
-                          player.seek(Duration(milliseconds: v.round())),
-                        );
-                        setState(() => preview = null);
-                        widget.onDrag(false);
+                        onSeek(Duration(milliseconds: v.round()));
+                        onDrag(false);
                       },
                     ),
                   ),

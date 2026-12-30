@@ -81,9 +81,7 @@ internal class LogExportController(
         try {
             context.contentResolver.openOutputStream(uri, "w")?.bufferedWriter()?.use { it.write(text) }
                 ?: throw UserFailure("无法写入日志文件")
-            context.contentResolver.update(uri, ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
-            }, null, null)
+            context.contentResolver.publishDownload(uri)
             return mapOf("shareRequired" to false, "displayPath" to "Downloads/WallForge/$name")
         } catch (error: Exception) {
             context.contentResolver.delete(uri, null, null)

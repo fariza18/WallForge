@@ -1,11 +1,17 @@
 package com.wallforge
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.webkit.PermissionRequest
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
@@ -29,6 +35,7 @@ internal class WebWallpaperRuntime(
     private val onRenderProcessGone: () -> Unit = {},
 ) {
     val view = WebView(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val store = WebWallpaperStore(context)
     private val library = WebLibrary(context)
     private val project = runCatching { library.project(id) }.getOrElse { JSONObject() }
@@ -50,15 +57,22 @@ internal class WebWallpaperRuntime(
     private val removeStore: () -> Unit
     private val consoleErrors = AtomicInteger()
     private var interacting = false
-    private val pendingInputs = mutableMapOf<String, String>()
-    private var inputsInFlight = false
-    private var inputGeneration = 0
+    private val inputs = WebWallpaperInputs { script, done -> view.evaluateJavascript(script) { done() } }
     private val gyro = WebGyroParallax(context) { x, y -> queueInput("parallax", "$x,$y") }
     private val spectrum = WebAudioSpectrum(context) { bins -> queueInput("audio", bins.joinToString(",", "[", "]")) }
+    private val powerManager = context.applicationContext.getSystemService(PowerManager::class.java)
+    private var powerSaveReceiverRegistered = false
+    private var visibilityGeneration = 0
+    private var viewSuspended = false
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            mainHandler.post { if (!destroyed && !paused) apply() }
+        }
+    }
     private val title = runCatching {
         WebPaths.resolve(folder, ".wallforge-title").takeIf { it.isFile }?.readText().orEmpty()
     }.getOrDefault("")
-    private val diagnostics = WebDiagnostics(view) { currentConfig().fps }
+    private val diagnostics = WebDiagnostics(view) { effectiveFps(currentConfig()) }
     init {
         PrivacyLog.webSession(view.context, id, title, assets.entryPath)
         view.setBackgroundColor(Color.BLACK)
@@ -195,8 +209,22 @@ internal class WebWallpaperRuntime(
         }
         instances.add(this)
         removeStore = store.observe { changedId ->
-            if (changedId == null || changedId == id) view.post { if (!destroyed) apply() }
+            if (changedId == null || changedId == id) mainHandler.post { if (!destroyed && !paused) apply() }
         }
+        powerSaveReceiverRegistered = runCatching {
+            val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                view.context.applicationContext.registerReceiver(
+                    powerSaveReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.context.applicationContext.registerReceiver(powerSaveReceiver, filter)
+            }
+            true
+        }.getOrDefault(false)
         view.loadUrl(assets.entryUrl)
     }
 
@@ -211,18 +239,25 @@ internal class WebWallpaperRuntime(
         if (!destroyed) view.evaluateJavascript(script, null)
     }
 
-    private fun apply() {
-        if (!pageLoaded) return
-        val config = currentConfig()
-        val properties = runCatching { WebProperties.applied(project, store.values(id)) }.getOrElse { JSONObject() }
-        val state = JSONObject().put("fps", config.fps).put("muted", config.muted).put("language", "zh-chs")
+    private fun effectiveFps(config: WebWallpaperConfig): Int =
+        if (powerManager?.isPowerSaveMode == true) 30 else config.fps
+
+    private fun applyState(send: (String) -> Unit) {
+        val (saved, values) = store.runtimeState(id)
+        val config = currentConfig(saved)
+        val properties = runCatching { WebProperties.applied(project, values) }.getOrElse { JSONObject() }
+        val state = JSONObject().put("fps", effectiveFps(config)).put("muted", config.muted).put("language", "zh-chs")
             .put("paused", paused).put("properties", properties)
-        evaluate("window.__wallforge?.apply($state);")
-        syncInputs()
+        send("window.__wallforge?.apply($state);")
+        if (!paused) syncInputs(config)
     }
 
-    private fun currentConfig(): WebWallpaperConfig {
-        val current = store.get(id)
+    private fun apply() {
+        if (!pageLoaded) return
+        applyState(::evaluate)
+    }
+
+    private fun currentConfig(current: WebWallpaperConfig = store.get(id)): WebWallpaperConfig {
         return previewConfig?.copy(
             gyroParallax = current.gyroParallax,
             audioSpectrum = current.audioSpectrum,
@@ -231,35 +266,19 @@ internal class WebWallpaperRuntime(
         ) ?: current
     }
 
-    private fun syncInputs() {
-        val config = currentConfig()
+    private fun syncInputs(config: WebWallpaperConfig = currentConfig()) {
         val capabilities = webWallpaperRuntimeCapabilities(config, project)
         val active = pageLoaded && !paused && !destroyed
+        val audioEnabled = active && config.audioSpectrum && capabilities.audio != false
         gyro.setSensitivity(config.gyroSensitivity)
         gyro.setEnabled(active && config.gyroParallax && capabilities.parallax != false && !interacting)
-        spectrum.setEnabled(active && config.audioSpectrum && capabilities.audio != false)
-        if (!active || !config.audioSpectrum || capabilities.audio == false) {
-            evaluate("window.__wallforge?.audio([]);")
-        }
+        spectrum.setEnabled(audioEnabled)
+        inputs.setAudioEnabled(audioEnabled)
     }
 
     private fun queueInput(kind: String, arguments: String) {
         if (destroyed || paused || !pageLoaded) return
-        pendingInputs[kind] = "window.__wallforge?.$kind($arguments);"
-        sendInputs()
-    }
-
-    private fun sendInputs() {
-        if (destroyed || paused || inputsInFlight || pendingInputs.isEmpty()) return
-        val script = pendingInputs.values.joinToString("")
-        pendingInputs.clear()
-        inputsInFlight = true
-        val generation = inputGeneration
-        view.evaluateJavascript(script) {
-            if (generation != inputGeneration || destroyed) return@evaluateJavascript
-            inputsInFlight = false
-            sendInputs()
-        }
+        inputs.queue(kind, arguments)
     }
 
     fun setInteraction(active: Boolean) {
@@ -279,24 +298,41 @@ internal class WebWallpaperRuntime(
 
     fun setVisible(visible: Boolean) {
         if (destroyed) return
+        if (visible && !paused) return
+        if (!visible && paused && viewSuspended) return
+        val generation = ++visibilityGeneration
         paused = !visible
         PrivacyLog.visible(view.context, "web", visible)
         diagnostics.setVisible(visible)
         if (visible) {
+            viewSuspended = false
             view.resumeTimers()
             view.onResume()
             apply()
             syncMedia()
         } else {
-            inputGeneration++
-            inputsInFlight = false
-            pendingInputs.clear()
-            apply()
+            val clearAudio = inputs.reset()
             removeMedia?.invoke()
             removeMedia = null
-            view.onPause()
-            if (instances.none { !it.paused && !it.destroyed }) view.pauseTimers()
+            gyro.setEnabled(false)
+            spectrum.setEnabled(false)
+            if (pageLoaded) {
+                applyState { script ->
+                    val stop = if (clearAudio) "window.__wallforge?.audio([]);" else ""
+                    view.evaluateJavascript(script + stop) { suspendWebView(generation) }
+                }
+                mainHandler.postDelayed({ suspendWebView(generation) }, 150)
+            } else {
+                suspendWebView(generation)
+            }
         }
+    }
+
+    private fun suspendWebView(generation: Int) {
+        if (destroyed || !paused || generation != visibilityGeneration || viewSuspended) return
+        viewSuspended = true
+        view.onPause()
+        if (instances.none { !it.paused && !it.destroyed }) view.pauseTimers()
     }
 
     private fun syncMedia() {
@@ -308,16 +344,29 @@ internal class WebWallpaperRuntime(
 
     fun destroy() {
         if (destroyed) return
+        destroyed = true
+        visibilityGeneration++
+        paused = true
+        viewSuspended = true
+        mainHandler.removeCallbacksAndMessages(null)
         PrivacyLog.webDestroyed(view.context, id, title)
-        setVisible(false)
+        PrivacyLog.visible(view.context, "web", false)
+        diagnostics.setVisible(false)
+        inputs.reset()
+        removeMedia?.invoke()
+        removeMedia = null
         gyro.destroy()
         spectrum.destroy()
         network.close()
-        pendingInputs.clear()
         diagnostics.destroy()
+        if (powerSaveReceiverRegistered) {
+            powerSaveReceiverRegistered = false
+            runCatching { view.context.applicationContext.unregisterReceiver(powerSaveReceiver) }
+        }
         removeStore()
         instances.remove(this)
-        destroyed = true
+        runCatching { view.onPause() }
+        if (instances.none { !it.paused && !it.destroyed }) runCatching { view.pauseTimers() }
         runCatching { view.stopLoading() }
         runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
         runCatching { view.removeAllViews() }

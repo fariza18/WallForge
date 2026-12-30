@@ -254,7 +254,7 @@ internal object AppLog {
             "cancelLogin" -> Event.CANCEL_LOGIN
             "playExternal" -> Event.EXTERNAL
             "login", "guard", "reconnect" -> if (error != null) Event.LOGIN_FAILED else return
-            "download", "cancel" -> if (error != null) Event.ENQUEUE else return
+            "download", "pauseDownload", "cancel" -> if (error != null) Event.ENQUEUE else return
             else -> return
         }
         write(Diagnostic(event, error?.let { Fault.of(it) }, ms = elapsedMs(started)))

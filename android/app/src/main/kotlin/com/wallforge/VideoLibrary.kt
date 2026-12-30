@@ -133,25 +133,29 @@ class VideoLibrary private constructor(
     }
 
     internal fun orderedEntries(): List<DownloadedLibraryEntry> {
-        val local = roots.flatMap { it.listFiles().orEmpty().mapNotNull(::movie) }
-            .distinctBy { it.parentFile!!.name }
-            .map { movie ->
-                val folder = movie.parentFile!!
-                DownloadedLibraryEntry(
+        val selected = wallpaperStore?.get()
+        val entries = downloadFolder?.listEntries().orEmpty()
+            .associateByTo(mutableMapOf()) { it.row.getValue("id") as String }
+        for (root in roots) {
+            for (folder in root.listFiles().orEmpty()) {
+                val id = folder.name
+                val video = movie(folder) ?: continue
+                if (id in entries && (id != selected?.id || video.absolutePath != selected.path)) continue
+                entries[id] = DownloadedLibraryEntry(
                     mapOf(
-                        "id" to folder.name,
+                        "id" to id,
                         "title" to folder.resolve("title.txt")
                             .takeIf { it.isFile && !Files.isSymbolicLink(it.toPath()) }?.readText()
-                            .orEmpty().ifBlank { "工坊 ${folder.name}" },
+                            .orEmpty().ifBlank { "工坊 $id" },
                         "type" to DownloadType.VIDEO.wireName,
-                        "path" to movie.absolutePath,
-                        "size" to movie.length(),
+                        "path" to video.absolutePath,
+                        "size" to video.length(),
                     ),
                     DownloadOrder.time(folder),
                 )
             }
-        return (downloadFolder?.listEntries().orEmpty() + local)
-            .distinctBy { it.row["id"] }
+        }
+        return entries.values
             .sortedWith(compareByDescending<DownloadedLibraryEntry> { it.addedAt }
                 .thenBy { it.row.getValue("id") as String })
             .map { entry ->

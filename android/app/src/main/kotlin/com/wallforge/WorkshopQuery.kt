@@ -5,7 +5,7 @@ import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfile
 
 internal fun workshopQuery(
     text: String, page: Int, sort: String, days: Int?, required: List<String>,
-    excluded: List<String>, mobileOnly: Boolean,
+    excluded: List<String>, mobileOnly: Boolean, perPage: Int = 50,
 ): CPublishedFile_QueryFiles_Request {
     val order = when (sort) {
         "toprated" -> EPublishedFileQueryType.RankedByVote
@@ -16,7 +16,8 @@ internal fun workshopQuery(
         else -> throw UserFailure("不支持该工坊排序")
     }
     val request = CPublishedFile_QueryFiles_Request.newBuilder()
-        .setAppid(APP_ID).setCreatorAppid(APP_ID).setQueryType(order.code()).setPage(page).setNumperpage(50)
+        .setAppid(APP_ID).setCreatorAppid(APP_ID).setQueryType(order.code()).setPage(page)
+        .setNumperpage(perPage.coerceIn(1, 100))
         .setFiletype(0).setLanguage(6).setMatchAllTags(true).addAllRequiredtags(required)
         .addAllExcludedtags(excluded).setReturnDetails(true).setReturnTags(true)
         .setReturnShortDescription(true)

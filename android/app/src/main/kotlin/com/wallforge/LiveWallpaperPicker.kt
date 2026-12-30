@@ -179,9 +179,12 @@ internal fun shouldFallbackToChooser(
 
 internal fun isLiveWallpaperActive(context: Context, component: ComponentName): Boolean {
     val manager = WallpaperManager.getInstance(context)
-    return listOf(WallpaperManager.FLAG_SYSTEM, WallpaperManager.FLAG_LOCK).any { which ->
-        runCatching {
-            manager.getWallpaperInfo(which)?.component == component
-        }.getOrDefault(false)
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        return listOf(WallpaperManager.FLAG_SYSTEM, WallpaperManager.FLAG_LOCK).any { which ->
+            runCatching {
+                manager.getWallpaperInfo(which)?.component == component
+            }.getOrDefault(false)
+        }
     }
+    return runCatching { manager.wallpaperInfo?.component == component }.getOrDefault(false)
 }

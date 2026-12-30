@@ -36,7 +36,7 @@ class SteamSession(
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val route = "默认网络"
     private val http = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
-        .callTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+        .callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
     @Volatile private var link = Link()
     val client get() = link.client
     val published get() = link.published
@@ -64,29 +64,35 @@ class SteamSession(
         }
         val published by lazy { client.getHandler<SteamUnifiedMessages>()!!.createService<PublishedFile>() }
 
-        private suspend fun openServer(server: ServerRecord): ConnectionFailure? {
+        suspend fun openServer(server: ServerRecord): ConnectionFailure? {
             failure = null
             this.server = server
             client.connect(server)
-            while (true) {
-                when (client.waitForCallbackAsync()) {
-                    is ConnectedCallback -> return null
-                    is DisconnectedCallback -> return failure ?: ConnectionFailure("Steam 登录握手失败")
+            var connected = false
+            var connectError: ConnectionFailure? = null
+            val finished = withTimeoutOrNull(4500) {
+                while (true) {
+                    when (client.waitForCallbackAsync()) {
+                        is ConnectedCallback -> {
+                            connected = true
+                            return@withTimeoutOrNull true
+                        }
+                        is DisconnectedCallback -> {
+                            connectError = failure ?: ConnectionFailure("Steam 登录握手失败")
+                            return@withTimeoutOrNull true
+                        }
+                    }
                 }
             }
+            if (finished == null) {
+                client.disconnect()
+                return failure ?: ConnectionFailure("连接 Steam 登录服务器超时")
+            }
+            return if (connected) null else connectError
         }
 
-        suspend fun connect(previousHost: String? = null, challengeUrl: String? = null) {
-            withTimeoutOrNull(35000) {
-                connectSteam(
-                    route,
-                    report = { loginConnectionStatus(challengeUrl, it, update) },
-                    load = { SteamDirectory.load(client.configuration, 6) },
-                    previousHost = previousHost,
-                    preferred = preferredEndpoint?.let(ServerRecord::createWebSocketServer),
-                    open = ::openServer,
-                )
-            } ?: throw SteamLinkLost("连接 Steam 登录服务器超时（$route）")
+        fun startReader() {
+            if (reader != null) return
             reader = scope.launch {
                 while (isActive && !ended.isCompleted) {
                     val msg = client.waitForCallbackAsync()
@@ -137,8 +143,43 @@ class SteamSession(
         result.accountName to result.refreshToken
     }
 
+    private suspend fun connectFast(previousHost: String? = null, challengeUrl: String? = null) {
+        val chosen = withTimeoutOrNull(35000) {
+            connectSteamParallel(
+                route = route,
+                report = { loginConnectionStatus(challengeUrl, it, update) },
+                load = { SteamDirectory.load(link.client.configuration, 6) },
+                previousHost = previousHost,
+                preferred = preferredEndpoint?.let(ServerRecord::createWebSocketServer),
+                concurrency = 2,
+                openCandidate = { candidateServer ->
+                    val candidate = Link()
+                    try {
+                        val err = candidate.openServer(candidateServer)
+                        if (err == null) candidate to null
+                        else {
+                            candidate.close()
+                            null to err
+                        }
+                    } catch (e: CancellationException) {
+                        candidate.close()
+                        throw e
+                    } catch (e: Exception) {
+                        candidate.close()
+                        null to connectionFailure(e)
+                    }
+                },
+                discard = { it.close() },
+            )
+        } ?: throw SteamLinkLost("连接 Steam 登录服务器超时（$route）")
+        val previous = link
+        link = chosen
+        previous.close()
+        link.startReader()
+    }
+
     suspend fun prepareLogin(name: String?, password: String?, saved: Pair<String, String>?): Pair<String, String> {
-        link.connect()
+        connectFast()
         return saved ?: authenticate(name, password)
     }
 
@@ -205,7 +246,7 @@ class SteamSession(
         loginConnectionStatus(challengeUrl, "正在重新连接 Steam", update)
         delay(700)
         link = Link()
-        link.connect(previous.server?.host, challengeUrl)
+        connectFast(previous.server?.host, challengeUrl)
     }
 
     private fun rebindAuthSession(auth: AuthSession, parentScope: CoroutineScope): AuthSession {
@@ -254,11 +295,16 @@ class SteamSession(
     }
     fun guard(code:String) = pending?.complete(code)==true
 
+    suspend fun connectAnonymous() {
+        if (ready) return
+        connectFast()
+        client.getHandler<SteamUser>()!!.logOnAnonymous()
+        link.checkLogin()
+    }
+
     suspend fun queryWorkshop(request: CPublishedFile_QueryFiles_Request, anonymous: Boolean): Map<String,Any> {
-        if (anonymous) {
-            link.connect()
-            client.getHandler<SteamUser>()!!.logOnAnonymous()
-            link.checkLogin()
+        if (anonymous && !ready) {
+            connectAnonymous()
         }
         if (!ready) throw SteamLinkLost("Steam 工坊连接已断开")
         val result = published.queryFiles(request).await()

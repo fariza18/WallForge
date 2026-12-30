@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_log.dart';
@@ -9,9 +10,25 @@ import 'image_cache.dart';
 const channel = MethodChannel('com.wallforge/app.v1');
 final snapshot = ValueNotifier<Map>(const {});
 final libraryRevision = ValueNotifier<int>(0);
+final wallpaperRevision = ValueNotifier<int>(0);
+bool _mediaKitInitialized = false;
+
+void ensureMediaKitInitialized() {
+  if (_mediaKitInitialized) return;
+  MediaKit.ensureInitialized();
+  _mediaKitInitialized = true;
+}
 
 bool wallpaperEngineNotOwned(Map state) =>
     (state['profile'] as Map?)?['ownership'] == 'notOwned';
+
+typedef ActiveWallpaper = ({String type, String id, String? path});
+
+Future<ActiveWallpaper?> getActiveWallpaper() async {
+  final item = await channel.invokeMapMethod<String, String>('activeWallpaper');
+  if (item == null) return null;
+  return (type: item['type']!, id: item['id']!, path: item['path']);
+}
 
 enum VideoWallpaperScaling {
   crop('crop', '铺满裁剪'),
@@ -78,18 +95,24 @@ Future<bool> setVideoWallpaper({
   required double cropY,
   required bool openPicker,
   int rotation = 0,
-}) async =>
-    await channel.invokeMethod<bool>('wallpaperVideoSet', {
-      'id': id,
-      'path': path,
-      'scaling': scaling.wireName,
-      'muted': muted,
-      'cropX': cropX,
-      'cropY': cropY,
-      'openPicker': openPicker,
-      'rotation': _rotation(rotation),
-    }) ??
-    false;
+}) async {
+  try {
+    return await channel.invokeMethod<bool>('wallpaperVideoSet', {
+          'id': id,
+          'path': path,
+          'scaling': scaling.wireName,
+          'muted': muted,
+          'cropX': cropX,
+          'cropY': cropY,
+          'openPicker': openPicker,
+          'rotation': _rotation(rotation),
+        }) ??
+        false;
+  } finally {
+    // 系统选择器返回前台时可能还在等待确认或回滚。
+    wallpaperRevision.value++;
+  }
+}
 
 Future<void> updateVideoWallpaper({
   VideoWallpaperScaling? scaling,
@@ -128,8 +151,8 @@ Future<Map<Object?, Object?>> exportSceneWallpaper(String id) async =>
 Future<void> shareSceneWallpaper(String id) =>
     channel.invokeMethod<void>('sceneWallpaperShare', {'id': id});
 
-Future<void> openSceneWallpaperEngine() =>
-    channel.invokeMethod<void>('sceneWallpaperOpenWe');
+Future<void> openSceneWallpaperEngine({String? id}) =>
+    channel.invokeMethod<void>('sceneWallpaperOpenWe', {'id': ?id});
 
 void startBridge() {
   const EventChannel(

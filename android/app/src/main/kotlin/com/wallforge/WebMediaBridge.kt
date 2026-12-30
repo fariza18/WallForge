@@ -31,16 +31,34 @@ internal object WebMediaBridge {
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { select(it.orEmpty()) }
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = schedule()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = schedule()
-        override fun onSessionDestroyed() { controller?.unregisterCallback(this); controller = null; refreshSessions() }
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            syncTicker()
+            schedule()
+        }
+        override fun onSessionDestroyed() {
+            controller?.unregisterCallback(this)
+            controller = null
+            syncTicker()
+            refreshSessions()
+        }
     }
     private val publish = Runnable { emit() }
     private val ticker = object : Runnable {
         override fun run() {
-            if (observers.isEmpty()) return
+            if (!shouldTick()) return
             emit(timelineOnly = true)
-            handler.postDelayed(this, 1000)
+            if (shouldTick()) handler.postDelayed(this, 1000)
         }
+    }
+
+    private fun shouldTick(): Boolean =
+        registered &&
+            observers.isNotEmpty() &&
+            controller?.playbackState?.state == PlaybackState.STATE_PLAYING
+
+    private fun syncTicker() {
+        handler.removeCallbacks(ticker)
+        if (shouldTick()) handler.postDelayed(ticker, 1000)
     }
 
     fun enabled(context: Context): Boolean {
@@ -53,8 +71,7 @@ internal object WebMediaBridge {
         observers.add(listener)
         refresh(app)
         listener(cached)
-        handler.removeCallbacks(ticker)
-        handler.postDelayed(ticker, 1000)
+        syncTicker()
         return {
             observers.remove(listener)
             if (observers.isEmpty()) {
@@ -99,6 +116,7 @@ internal object WebMediaBridge {
             controller = next
             controller?.registerCallback(callback, handler)
         }
+        syncTicker()
         schedule()
     }
 
@@ -108,6 +126,7 @@ internal object WebMediaBridge {
     }
 
     fun disconnect() {
+        handler.removeCallbacks(ticker)
         if (registered) runCatching { manager?.removeOnActiveSessionsChangedListener(sessions) }
         registered = false
         controller?.unregisterCallback(callback)

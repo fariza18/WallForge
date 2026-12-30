@@ -82,10 +82,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Material(
         color: colors.surface,
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.6)),
-        ),
+        borderRadius: BorderRadius.circular(18),
         child: child,
       ),
     );
@@ -230,12 +227,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                 onSelectionChanged: savingLayout
                                     ? null
                                     : (selection) => updateLayout(
-                                        BrowseLayoutSettings(
+                                        layout.copyWith(
                                           orientation: selection.single,
-                                          portraitColumns:
-                                              layout.portraitColumns,
-                                          landscapeColumns:
-                                              layout.landscapeColumns,
                                         ),
                                       ),
                               ),
@@ -292,11 +285,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                 onSelectionChanged: savingLayout
                                     ? null
                                     : (selection) => updateLayout(
-                                        BrowseLayoutSettings(
-                                          orientation: layout.orientation,
+                                        layout.copyWith(
                                           portraitColumns: selection.single,
-                                          landscapeColumns:
-                                              layout.landscapeColumns,
                                         ),
                                       ),
                               ),
@@ -371,11 +361,57 @@ class _SettingsPageState extends State<SettingsPage> {
                                 onSelectionChanged: savingLayout
                                     ? null
                                     : (selection) => updateLayout(
-                                        BrowseLayoutSettings(
-                                          orientation: layout.orientation,
-                                          portraitColumns:
-                                              layout.portraitColumns,
+                                        layout.copyWith(
                                           landscapeColumns: selection.single,
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                '浏览方式',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SegmentedButton<BrowseMode>(
+                                style: segmentStyle,
+                                showSelectedIcon: false,
+                                segments: const [
+                                  ButtonSegment(
+                                    value: BrowseMode.infinite,
+                                    label: Text(
+                                      '无限滚动',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  ButtonSegment(
+                                    value: BrowseMode.paged,
+                                    label: Text(
+                                      '分页浏览',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                                selected: {layout.browseMode},
+                                onSelectionChanged: savingLayout
+                                    ? null
+                                    : (selection) => updateLayout(
+                                        layout.copyWith(
+                                          browseMode: selection.single,
                                         ),
                                       ),
                               ),

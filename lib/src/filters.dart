@@ -95,26 +95,47 @@ final tagLabels = {...types, ...ratings, ...genres, ...resolutions};
 
 typedef BrowseFilters = ({Filters filters, Ranking sort});
 
-Future<BrowseFilters?> loadBrowseFilters() async {
+Future<({BrowseFilters? filters, String? browseSource})>
+loadBrowseStartup() async {
   try {
     final map = await channel.invokeMapMethod<String, dynamic>('filtersGet');
+    final rawSource = map?['browseSource'];
+    final browseSource = rawSource == 'steam' || rawSource == 'web'
+        ? rawSource as String
+        : null;
     final selected = map?['selected'];
-    if (selected is! List) return null;
+    if (selected is! List) return (filters: null, browseSource: browseSource);
     final filters = Filters(
       selected.whereType<String>().where(tagLabels.containsKey).toSet(),
     ).withMobile(map?['mobileOnly'] == true);
-    if (filters.empty) return null;
+    if (filters.empty) return (filters: null, browseSource: browseSource);
     return (
-      filters: filters,
-      sort: Ranking.values.firstWhere(
-        (r) => r.name == map?['sort'],
-        orElse: () => Ranking.year,
+      filters: (
+        filters: filters,
+        sort: Ranking.values.firstWhere(
+          (r) => r.name == map?['sort'],
+          orElse: () => Ranking.year,
+        ),
       ),
+      browseSource: browseSource,
     );
   } on MissingPluginException {
-    return null;
+    return (filters: null, browseSource: null);
   } on PlatformException {
-    return null;
+    return (filters: null, browseSource: null);
+  }
+}
+
+Future<BrowseFilters?> loadBrowseFilters() async =>
+    (await loadBrowseStartup()).filters;
+
+Future<void> saveBrowseSource(String source) async {
+  try {
+    await channel.invokeMethod<void>('browseSourceSet', {'source': source});
+  } on MissingPluginException {
+    return;
+  } on PlatformException {
+    return;
   }
 }
 
@@ -220,17 +241,25 @@ class _FilterSheetState extends State<FilterSheet> {
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               children: [
-                section('类型'),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilterChip(
-                    avatar: const Icon(Icons.phone_android_rounded, size: 17),
-                    label: const Text(mobileLabel),
-                    selected: draft.mobileOnly,
-                    onSelected: (value) => setState(() {
-                      draft = draft.withMobile(value);
-                    }),
-                  ),
+                section(
+                  '类型',
+                  extra: [
+                    _filterChip(
+                      context,
+                      label: mobileLabel,
+                      avatar: Icon(
+                        Icons.phone_android_rounded,
+                        size: 16,
+                        color: draft.mobileOnly
+                            ? Theme.of(context).colorScheme.onPrimary
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      selected: draft.mobileOnly,
+                      onSelected: (value) => setState(() {
+                        draft = draft.withMobile(value);
+                      }),
+                    ),
+                  ],
                 ),
                 section('年龄分级'),
                 const SizedBox(height: 14),
@@ -292,7 +321,7 @@ class _FilterSheetState extends State<FilterSheet> {
     ),
   );
 
-  Widget section(String label) => Column(
+  Widget section(String label, {List<Widget> extra = const []}) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Row(
@@ -306,7 +335,7 @@ class _FilterSheetState extends State<FilterSheet> {
           actions(label),
         ],
       ),
-      options(context, groups[label]!),
+      options(context, groups[label]!, extra: extra),
     ],
   );
   Widget actions(String label) {
@@ -346,44 +375,69 @@ class _FilterSheetState extends State<FilterSheet> {
     );
   }
 
-  Widget options(BuildContext context, Map<String, String> group) => Wrap(
+  Widget _filterChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required ValueChanged<bool>? onSelected,
+    Widget? avatar,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final disabled = onSelected == null;
+    final borderColor = disabled
+        ? colors.outlineVariant.withValues(alpha: 0.35)
+        : selected
+        ? colors.primary
+        : colors.outlineVariant;
+    return FilterChip(
+      avatar: avatar,
+      label: Text(label),
+      selected: selected,
+      showCheckmark: false,
+      side: BorderSide(color: borderColor, width: selected ? 1.2 : 1.0),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 3),
+      selectedColor: colors.primary,
+      disabledColor: colors.surfaceContainer,
+      backgroundColor: colors.surface,
+      labelStyle: TextStyle(
+        color: disabled
+            ? colors.onSurfaceVariant.withValues(alpha: 0.4)
+            : selected
+            ? colors.onPrimary
+            : colors.onSurfaceVariant,
+        fontSize: 13.5,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      ),
+      onSelected: onSelected,
+    );
+  }
+
+  Widget options(
+    BuildContext context,
+    Map<String, String> group, {
+    List<Widget> extra = const [],
+  }) => Wrap(
     spacing: 8,
+    runSpacing: 2,
     children: [
       for (final tag in group.entries)
-        Builder(
-          builder: (context) {
-            final colors = Theme.of(context).colorScheme;
-            final selected = draft.selected.contains(tag.key);
-            return FilterChip(
-              label: Text(tag.value),
-              selected: selected,
-              showCheckmark: false,
-              side: BorderSide.none,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(11),
-              ),
-              labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-              selectedColor: colors.primaryContainer,
-              backgroundColor: colors.surfaceContainerHigh,
-              labelStyle: TextStyle(
-                color: selected
-                    ? colors.onPrimaryContainer
-                    : colors.onSurfaceVariant,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-              onSelected: draft.mobileOnly && tag.key == 'Web'
-                  ? null
-                  : (on) => setState(() {
-                      if (on) {
-                        draft.selected.add(tag.key);
-                      } else {
-                        draft.selected.remove(tag.key);
-                      }
-                    }),
-            );
-          },
+        _filterChip(
+          context,
+          label: tag.value,
+          selected: draft.selected.contains(tag.key),
+          onSelected: draft.mobileOnly && tag.key == 'Web'
+              ? null
+              : (on) => setState(() {
+                  if (on) {
+                    draft.selected.add(tag.key);
+                  } else {
+                    draft.selected.remove(tag.key);
+                  }
+                }),
         ),
+      ...extra,
     ],
   );
 }

@@ -1,7 +1,6 @@
 package com.wallforge
 
 import android.app.Activity
-import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import io.flutter.plugin.common.MethodCall
@@ -18,13 +17,13 @@ internal class VideoWallpaperController(
     private val picker: LiveWallpaperPicker = LiveWallpaperPicker(activity, context),
 ) {
     private val app = context.applicationContext
-    private val manager = WallpaperManager.getInstance(app)
     private val store = VideoWallpaperStore(app)
     private val modeStore = WallpaperModeStore(app)
 
     fun get(): Map<String, Any> {
         val config = store.get()
         val selected = config.takeIf { it.selected }
+        val active = isActive()
         return mapOf(
             "id" to selected?.id.orEmpty(),
             "path" to selected?.path.orEmpty(),
@@ -33,8 +32,8 @@ internal class VideoWallpaperController(
             "cropX" to config.cropX.toDouble(),
             "cropY" to config.cropY.toDouble(),
             "rotation" to config.rotation,
-            "active" to isActive(),
-            "activeType" to if (isActive()) modeStore.current() else "",
+            "active" to active,
+            "activeType" to if (active) modeStore.current() else "",
         )
     }
 
@@ -111,10 +110,9 @@ internal class VideoWallpaperController(
         if (value !in setOf(0, 90, 180, 270)) throw UserFailure("壁纸方向无效")
     }
 
-    private fun isActive(): Boolean {
-        val info = manager.wallpaperInfo ?: return false
-        return info.packageName == app.packageName &&
-            info.serviceName == UnifiedWallpaperService::class.java.name
-    }
+    private fun isActive(): Boolean = isLiveWallpaperActive(
+        app,
+        ComponentName(app, UnifiedWallpaperService::class.java),
+    )
 
 }

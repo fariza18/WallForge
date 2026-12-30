@@ -44,8 +44,10 @@ internal class WebAudioSpectrum(
     fun setEnabled(value: Boolean) {
         if (destroyed) return
         if (!value) {
-            enabled = false
-            stop()
+            if (enabled) {
+                enabled = false
+                stop()
+            }
             states.remove(token)
             state = "off"
             return
@@ -64,7 +66,6 @@ internal class WebAudioSpectrum(
 
     private fun stop() {
         handler.removeCallbacks(emit)
-        onBins(FloatArray(128))
     }
 
     fun destroy() {

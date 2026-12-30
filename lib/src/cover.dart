@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -352,7 +353,6 @@ class WallpaperTile extends StatelessWidget {
           : small && box.maxWidth < 148
           ? 360
           : 540;
-      final showTitle = box.maxHeight >= 60;
       final badge = switch (item.resolutionTag) {
         '3840 x 2160' || 'Portrait 2160 x 3840' => '4K',
         '2560 x 1440' || 'Portrait 1440 x 2560' => '1440p',
@@ -363,11 +363,37 @@ class WallpaperTile extends StatelessWidget {
       final type = types[item.type] ?? item.type;
       final size = item.formattedSize;
       final sizeLabel = small && item.fileSize <= 0 ? type : size;
-      final inset = tight
+      final inset = tight || box.maxHeight < 80
           ? 5.0
           : small
           ? 7.0
           : 10.0;
+      final scaler = MediaQuery.textScalerOf(context).clamp(
+        maxScaleFactor: tight ? 1.15 : 1.5,
+      );
+      final titleSize = small ? 11.0 : 13.0;
+      final infoSize = tight ? 10.0 : (small ? 11.0 : 12.0);
+      final iconSize = tight ? 12.0 : 15.0;
+      const lineHeight = 1.35;
+      final infoHeight = math.max(
+        iconSize,
+        (scaler.scale(infoSize) * lineHeight).ceilToDouble(),
+      );
+      final gap = small ? 2.0 : 5.0;
+      final titleHeight = (scaler.scale(titleSize) * lineHeight).ceilToDouble();
+      final topSpace = selected != null
+          ? (tight ? 22 : 26)
+          : badge != null
+          ? 22
+          : 0;
+      final free = box.maxHeight - 2 * inset - infoHeight;
+      final showTitle =
+          box.maxHeight >= 60 && free >= topSpace + titleHeight + gap;
+      // 横屏多列时不能让文字遮罩扩展到整张封面。
+      final shadeHeight = math.min(
+        box.maxHeight * .64,
+        inset + infoHeight + (showTitle ? titleHeight + gap + 28 : 16),
+      );
       final radius = BorderRadius.circular(
         tight
             ? 11
@@ -401,21 +427,24 @@ class WallpaperTile extends StatelessWidget {
                   thumbnailWidth: thumbWidth,
                   child: Cover(item, thumbnailWidth: thumbWidth),
                 ),
-                ExcludeSemantics(
-                  child: IgnorePointer(
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: shadeHeight,
+                  child: const IgnorePointer(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: const [
-                            Colors.transparent,
-                            Color(0x99000000),
-                            Color(0xf508090c),
+                          colors: [
+                            Color(0x00040910),
+                            Color(0x23040910),
+                            Color(0x93040910),
+                            Color(0xc9040910),
                           ],
-                          stops: showTitle
-                              ? const [.32, .72, 1]
-                              : const [.58, .84, 1],
+                          stops: [0, .16, .42, 1],
                         ),
                       ),
                     ),
@@ -439,13 +468,13 @@ class WallpaperTile extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (badge != null && !(tight && selected != null))
+                if (badge != null && free >= 22 && !(tight && selected != null))
                   Positioned(
                     top: inset,
                     right: inset,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Colors.black87,
+                        color: const Color(0xa0040910),
                         borderRadius: BorderRadius.circular(small ? 5 : 7),
                       ),
                       child: Padding(
@@ -475,26 +504,27 @@ class WallpaperTile extends StatelessWidget {
                       if (showTitle) ...[
                         Text(
                           item.title,
-                          textScaler: MediaQuery.textScalerOf(context)
-                              .clamp(maxScaleFactor: tight ? 1.15 : 1.5),
+                          textScaler: scaler,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w700,
-                            fontSize: small ? 11 : 13,
+                            fontSize: titleSize,
+                            height: lineHeight,
                             shadows: const [
-                              Shadow(blurRadius: 5, color: Colors.black),
+                              Shadow(blurRadius: 1, color: Colors.black87),
+                              Shadow(blurRadius: 3, color: Colors.black87),
                             ],
                           ),
                         ),
-                        SizedBox(height: small ? 2 : 5),
+                        SizedBox(height: gap),
                       ],
                       Row(
                         children: [
                           Icon(
                             typeIcon(item.type),
-                            size: tight ? 12 : 15,
+                            size: iconSize,
                             color: Colors.white,
                           ),
                           SizedBox(width: tight ? 2 : 4),
@@ -504,14 +534,12 @@ class WallpaperTile extends StatelessWidget {
                               alignment: Alignment.centerLeft,
                               child: Text(
                                 small ? sizeLabel : '$type  ·  $size',
+                                textScaler: scaler,
                                 maxLines: 1,
                                 style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: tight
-                                      ? 10
-                                      : small
-                                      ? 11
-                                      : 12,
+                                  fontSize: infoSize,
+                                  height: lineHeight,
                                 ),
                               ),
                             ),
@@ -528,8 +556,8 @@ class WallpaperTile extends StatelessWidget {
                         borderRadius: radius,
                         border: Border.all(
                           color: dark
-                              ? Colors.white.withValues(alpha: 0.16)
-                              : Colors.black.withValues(alpha: 0.08),
+                              ? Colors.white.withValues(alpha: 0.09)
+                              : Colors.black.withValues(alpha: 0.05),
                         ),
                       ),
                     ),

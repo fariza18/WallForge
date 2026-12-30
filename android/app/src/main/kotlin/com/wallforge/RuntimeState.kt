@@ -15,6 +15,8 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 object RuntimeState {
     init {
@@ -27,6 +29,9 @@ object RuntimeState {
     )
     var session: SteamSession? = null
         private set
+    private val anonymousMutex = Mutex()
+    private var anonymousSession: SteamSession? = null
+    private var anonymousIdleJob: Job? = null
     private var loginJob: Job? = null
     private var disconnectJob: Job? = null
     private var profileJob: Job? = null
@@ -44,11 +49,67 @@ object RuntimeState {
         get() = (state["profile"] as? Map<*, *>)?.get("ownership") as? String
     fun emit() = sink?.success(state + queue.snapshot())
     suspend fun awaitCleanup(id: String) { cleanup[id]?.join() }
+    fun pause(id: String): Job? {
+        val head = queue.current
+        if (head?.id == id && downloadJob != null) {
+            if (head.cancelledByUser) return head.cancellation
+            if (head.pausedByUser) return head.pauseCompletion
+            val completion = CompletableDeferred<Unit>()
+            head.pausedByUser = true
+            head.pauseToFront = false
+            head.pauseCompletion = completion
+            queue.status("正在暂停")
+            emit()
+            downloadJob?.cancel()
+            return completion
+        }
+        if (head?.id == id && downloadJob == null) {
+            queue.finishPaused(head)
+            emit()
+            return null
+        }
+        if (queue.pauseWaiting(id)) emit()
+        return null
+    }
+
+    fun pauseAll(): Job? {
+        val pausedWaiting = queue.pauseAllWaiting()
+        val head = queue.current
+        if (head != null && downloadJob != null) {
+            if (pausedWaiting == 0) persistence.save(queue.savedRows())
+            if (head.cancelledByUser) {
+                if (pausedWaiting > 0) emit()
+                return head.cancellation
+            }
+            head.pauseToFront = true
+            if (head.pausedByUser) {
+                if (pausedWaiting > 0) emit()
+                return head.pauseCompletion
+            }
+            val completion = CompletableDeferred<Unit>()
+            head.pausedByUser = true
+            head.pauseCompletion = completion
+            queue.status("正在暂停")
+            emit()
+            downloadJob?.cancel()
+            return completion
+        }
+        if (head != null) {
+            queue.finishPaused(head, toFront = true)
+            emit()
+        } else if (pausedWaiting > 0) {
+            emit()
+        }
+        return null
+    }
+
     fun cancel(app: Context, id: String): Job? {
         if (queue.current?.id == id && downloadJob != null) {
             val item = queue.current ?: return null
             if (item.cancelledByUser) return item.cancellation
             val completion = CompletableDeferred<Unit>()
+            item.pausedByUser = false
+            item.pauseToFront = false
             item.cancellation = completion
             item.cancelStarted = System.nanoTime()
             item.log(Diagnostic(Event.CANCEL_REQUEST, written = item.written, total = item.total))
@@ -109,6 +170,79 @@ object RuntimeState {
         SteamProfileCache(context).clear()
         state = state - "profile" - "profileLoading"
     }
+    private fun closeAnonymousSession(target: SteamSession? = null) {
+        if (target != null && anonymousSession !== target) return
+        anonymousIdleJob?.cancel()
+        anonymousIdleJob = null
+        val old = anonymousSession ?: return
+        anonymousSession = null
+        scope.launch(Dispatchers.IO) { old.close() }
+    }
+
+    private fun scheduleAnonymousIdleClose(target: SteamSession) {
+        anonymousIdleJob?.cancel()
+        anonymousIdleJob = scope.launch {
+            delay(120_000)
+            anonymousMutex.withLock {
+                if (anonymousSession === target) {
+                    anonymousSession = null
+                    withContext(Dispatchers.IO) { target.close() }
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureAnonymousSession(context: Context): Pair<SteamSession, Boolean> {
+        val app = context.applicationContext
+        val endpoints = app.getSharedPreferences("steam_endpoints", Context.MODE_PRIVATE)
+        return anonymousMutex.withLock {
+            val existing = anonymousSession?.takeIf { it.ready }
+            if (existing != null) {
+                scheduleAnonymousIdleClose(existing)
+                return@withLock existing to true
+            }
+            closeAnonymousSession()
+            val created = SteamSession(endpoints.getString("direct", null))
+            try {
+                withContext(Dispatchers.IO) {
+                    steamRequest {
+                        withTimeout(38000) { created.connectAnonymous() }
+                    }
+                }
+                created.endpoint?.let { ep -> endpoints.edit().putString("direct", ep).apply() }
+                anonymousSession = created
+                scheduleAnonymousIdleClose(created)
+                created to false
+            } catch (e: Exception) {
+                withContext(NonCancellable + Dispatchers.IO) { created.close() }
+                throw e
+            }
+        }
+    }
+
+    internal suspend fun queryAnonymousWorkshop(
+        context: Context,
+        request: `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_QueryFiles_Request,
+    ): Map<String, Any> {
+        val (first, reused) = ensureAnonymousSession(context)
+        try {
+            return withContext(Dispatchers.IO) {
+                steamRequest(first::ready) {
+                    withTimeout(30000) { first.queryWorkshop(request, anonymous = false) }
+                }
+            }
+        } catch (e: SteamLinkLost) {
+            anonymousMutex.withLock { closeAnonymousSession(first) }
+            if (!reused || session?.ready == true) throw e
+            val (fresh, _) = ensureAnonymousSession(context)
+            return withContext(Dispatchers.IO) {
+                steamRequest(fresh::ready) {
+                    withTimeout(30000) { fresh.queryWorkshop(request, anonymous = false) }
+                }
+            }
+        }
+    }
+
     private fun stopSession() {
         profileJob?.cancel()
         profileJob = null
@@ -178,9 +312,16 @@ object RuntimeState {
         if (savedLoginExists) login(context, null, null, true)
     }
     suspend fun awaitRestoration() { restoringDownloads?.join() }
+    private fun closeAnonymousSessionAsync() {
+        scope.launch {
+            anonymousMutex.withLock { closeAnonymousSession() }
+        }
+    }
+
     fun logout(context: Context) {
         if(busy) throw UserFailure("请先取消正在进行的下载")
         startGeneration()
+        closeAnonymousSessionAsync()
         LoginStore(context).clear()
         clearProfile(context)
         auth("idle")
@@ -282,6 +423,7 @@ object RuntimeState {
                     .onFailure { AppLog.record(Event.SAVE_LOGIN, it) }.isSuccess
                 confirmed = null
                 auth("ready", if(canRestore) "" else "本次登录有效，未能保存登录状态", remembered = canRestore)
+                closeAnonymousSessionAsync()
                 refreshProfile(context)
                 disconnectJob = scope.launch {
                     val reason = steam.awaitDisconnect()

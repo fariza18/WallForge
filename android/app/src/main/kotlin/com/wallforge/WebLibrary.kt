@@ -174,8 +174,8 @@ internal class WebLibrary private constructor(
         val dir = folder(id)
         WebPaths.files(dir)
         downloadFolder?.deleteWeb(id)
-        clearSelection(id)
         if (!dir.deleteRecursively()) throw UserFailure("删除网页失败，请稍后重试")
+        clearSelection(id)
         if (!hasVideo(id) && !SceneLibrary(external, true, downloadFolder).contains(id)) {
             cover(id)?.delete()
         }
