@@ -23,13 +23,7 @@
 >
 > **UI Language Note**: The app UI is currently available in **Simplified Chinese only**.
 
-## Terms of Use & Feedback
-
-WallForge started as a personal project. It does not support application wallpapers or run Windows executables (.exe). Videos are decoded for playback, and scenes are converted on-device for the official app. Malformed files can pose risks in either case.
-
-Web wallpapers can run JavaScript and carry additional risks. WallForge uses a restricted WebView with direct file access, cookies and persistent web storage disabled. Network access is off by default. Enabling it allows the wallpaper to communicate with external servers. Enable it only for works you trust. These measures cannot guarantee the safety of third-party content.
-
-Project principles:
+## Project Principles
 
 1. Serve legitimate Wallpaper Engine owners and respect Steam access restrictions.
 2. Keep the project free, open source and noncommercial.
@@ -37,14 +31,6 @@ Project principles:
 4. Do not provide features for redistributing wallpapers.
 5. Respect restrictions expressly set by creators.
 6. Provide a copyright contact and respond promptly to reasonable complaints.
-
-Workshop works belong to their respective rights holders. Downloads, resumes and all subscription operations require Steam to confirm that the current account owns Wallpaper Engine. Public browsing and use of local works remain available without verification. Downloads do not change your Steam subscriptions.
-
-Steam ownership does not grant a creator's permission for mobile use. WallForge offers a mobile compatibility filter but does not verify mobile permission for each work. Prefer subscribed works marked as mobile compatible. Respect the creator's restrictions before downloading, converting or using a work. Use works for personal purposes only; do not repost, redistribute or use them commercially without permission.
-
-WallForge authenticates directly with Steam, without a developer-operated intermediary. Passwords and verification codes are not saved. Persistent login credentials are encrypted on the device. Update checks contact GitHub; item details and covers are retrieved from Steam.
-
-For copyright, privacy or private feedback, email [2532477028@qq.com](mailto:2532477028@qq.com). Include the work link and a description of any rights concern so the developer can investigate and respond. For public feedback use [GitHub Issues](https://github.com/feiniaonn/WallForge/issues). In-app feedback: Settings → 关于 → 意见反馈. On first use, when upgrading from a version without the notice, or after a notice revision, check the box to agree to the notice and acknowledge the risks, then tap 进入轻幕. Revisit it under Settings → 关于 → 使用声明.
 
 ## Features
 
@@ -64,6 +50,20 @@ For copyright, privacy or private feedback, email [2532477028@qq.com](mailto:253
 1. Download the ARM64 APK (`WallForge-v0.1.3-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
 2. Requires **Android 9.0 (API 28)+** on **ARM64 (`arm64-v8a`)**.
 3. Sign in with a Steam account that owns *Wallpaper Engine*. Apply video or web wallpapers using the **轻幕壁纸** system entry. For scenes, tap **导入到 Wallpaper Engine**. If your version of the official app does not support direct import, export the `.mpkg` and import it manually.
+
+## Terms of Use & Feedback
+
+WallForge started as a personal project. It does not support application wallpapers or run Windows executables (.exe). Videos are decoded for playback, and scenes are converted on-device for the official app. Malformed files can pose risks in either case.
+
+Web wallpapers can run JavaScript and carry additional risks. WallForge uses a restricted WebView with direct file access, cookies and persistent web storage disabled. Network access is off by default. Enabling it allows the wallpaper to communicate with external servers. Enable it only for works you trust. These measures cannot guarantee the safety of third-party content.
+
+Workshop works belong to their respective rights holders. Downloads, resumes and all subscription operations require Steam to confirm that the current account owns Wallpaper Engine. Public browsing and use of local works remain available without verification. Downloads do not change your Steam subscriptions.
+
+Steam ownership does not grant a creator's permission for mobile use. WallForge offers a mobile compatibility filter but does not verify mobile permission for each work. Prefer subscribed works marked as mobile compatible. Respect the creator's restrictions before downloading, converting or using a work. Use works for personal purposes only; do not repost, redistribute or use them commercially without permission.
+
+WallForge authenticates directly with Steam, without a developer-operated intermediary. Passwords and verification codes are not saved. Persistent login credentials are encrypted on the device. Update checks contact GitHub; item details and covers are retrieved from Steam.
+
+For copyright, privacy or private feedback, email [2532477028@qq.com](mailto:2532477028@qq.com). Include the work link and a description of any rights concern so the developer can investigate and respond. For public feedback use [GitHub Issues](https://github.com/feiniaonn/WallForge/issues). In-app feedback: Settings → 关于 → 意见反馈. On first use, when upgrading from a version without the notice, or after a notice revision, check the box to agree to the notice and acknowledge the risks, then tap 进入轻幕. Revisit it under Settings → 关于 → 使用声明.
 
 ## FAQ & Known Limitations
 
@@ -103,6 +103,6 @@ Build notes:
 
 ## License, Maintainer Policy & Credits
 
-- **License**: Original source code in this repository is licensed under the standard [MIT License](LICENSE) (which does not cover third-party bundled libraries). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for all dependencies and LGPL native library sources (`libmpv` / `FFmpeg`, [LGPL-2.1](LICENSES/LGPL-2.1.txt), [LGPL-3.0](LICENSES/LGPL-3.0.txt), and [GPL-3.0](LICENSES/GPL-3.0.txt), also viewable in-app under Settings → 关于 → 开源许可), and [SECURITY.md](SECURITY.md) for security boundaries and private vulnerability reporting.
+- **License**: Original source code in this repository is licensed under the standard [MIT License](LICENSE) (which does not cover third-party bundled libraries). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for all dependencies and bundled non-GPL `libmpv` / `FFmpeg` build notices ([LGPL-2.1](LICENSES/LGPL-2.1.txt) / [LGPL-3.0](LICENSES/LGPL-3.0.txt), also viewable in-app under Settings → 关于 → 开源许可), and [SECURITY.md](SECURITY.md) for security boundaries and private vulnerability reporting.
 - **AI & Contribution Policy**: The maintainer explicitly opposes using this repository for **Claude / Anthropic** scraping, training, or product integration, and does not accept contributions generated or assisted by Claude / Anthropic. This is a maintainer community & contribution policy and does not modify the MIT License text; see [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Credits**: Thanks to [JavaSteam](https://github.com/Longi94/JavaSteam) (MIT), [WallpaperMobile](https://github.com/XiongFangzhou/WallpaperMobile) (MIT, early research reference), Flutter, and `media_kit`.
