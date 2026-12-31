@@ -48,6 +48,17 @@ class _DownloadFolderTileState extends State<DownloadFolderTile>
         await channel.invokeMethod<void>('downloadFolderReset');
         folder = null;
         changed = true;
+      } else if (action == 'rescan') {
+        final count = await channel.invokeMethod<int>('downloadFolderRescan') ?? 0;
+        changed = true;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              count > 0 ? '已导入 $count 个已有作品到本地库' : '没有发现可导入的作品',
+            ),
+          ),
+        );
       }
       if (changed) libraryRevision.value++;
       if (action != 'reset') {
@@ -72,37 +83,62 @@ class _DownloadFolderTileState extends State<DownloadFolderTile>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      leading: Icon(
-        Icons.folder_outlined,
-        size: 22,
-        color: colors.onSurfaceVariant,
-      ),
-      title: const Text('下载位置'),
-      subtitle: Text(
-        loadFailed ? '无法读取下载位置' : (folder ?? '应用目录'),
-        style: TextStyle(
-          fontSize: 13,
-          color: loadFailed ? colors.error : colors.onSurfaceVariant,
-        ),
-      ),
-      onTap: busy ? null : () => update('choose'),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (folder != null)
-            TextButton(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              onPressed: busy ? null : () => update('reset'),
-              child: const Text('恢复默认'),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          leading: Icon(
+            Icons.folder_outlined,
+            size: 22,
+            color: colors.onSurfaceVariant,
+          ),
+          title: const Text('下载位置'),
+          subtitle: Text(
+            loadFailed ? '无法读取下载位置' : (folder ?? '应用目录'),
+            style: TextStyle(
+              fontSize: 13,
+              color: loadFailed ? colors.error : colors.onSurfaceVariant,
             ),
-          Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+          ),
+          onTap: busy ? null : () => update('choose'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (folder != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: busy ? null : () => update('reset'),
+                  child: const Text('恢复默认'),
+                ),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ),
+        ),
+        if (folder != null) ...[
+          const Divider(height: 1, indent: 54, endIndent: 16),
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 2,
+            ),
+            leading: Icon(
+              Icons.refresh_rounded,
+              size: 22,
+              color: colors.onSurfaceVariant,
+            ),
+            title: const Text('扫描已有下载'),
+            subtitle: Text(
+              '把下载文件夹里已有的作品重新加入本地库',
+              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+            ),
+            onTap: busy ? null : () => update('rescan'),
+          ),
         ],
-      ),
+      ],
     );
   }
 }

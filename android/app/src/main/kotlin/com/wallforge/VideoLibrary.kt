@@ -30,7 +30,7 @@ class VideoLibrary private constructor(
 
     companion object {
         private val coversLock = Any()
-        private val extensions = setOf("mp4", "webm", "m4v", "mkv", "mov")
+        internal val extensions = setOf("mp4", "webm", "m4v", "mkv", "mov")
         fun validId(id: String) = id.matches(Regex("[1-9][0-9]{0,18}")) && id.toLongOrNull() != null
         fun videoName(json: String): String {
             val project = JSONObject(json.removePrefix("\uFEFF"))

@@ -105,6 +105,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
             .putString("selected", tree.toString())
         created.forEach { editor.putString("created:$it", categories.getValue(it).toString()) }
         editor.apply()
+        runCatching { rescan() }.onFailure { AppLog.record(Event.FOLDER, it) }
     }
 
     fun resolution(id: String) = preferences.getString("resolution:$id", null)
@@ -182,6 +183,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
             }
             change(tree, root, categories, displayFolderPath(storageId, name),
                 createdRoot = existingRoot == null, createdCategories = createdCategories)
+            runCatching { rescan() }.onFailure { AppLog.record(Event.FOLDER, it) }
         } catch (error: Exception) {
             releaseIfUnused(tree)
             throw error as? UserFailure ?: UserFailure("无法设置下载文件夹，请检查目录权限")
@@ -283,6 +285,81 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
 
     private fun entries() = preferences.all.mapNotNull { (key, value) ->
         if (key.startsWith("video:") && value is String) key.removePrefix("video:") to Uri.parse(value) else null
+    }
+
+    private fun listDocuments(parent: Uri): List<Pair<Uri, DocumentInfo>>? {
+        val list = DocumentsContract.buildChildDocumentsUriUsingTree(parent, DocumentsContract.getDocumentId(parent))
+        val columns = arrayOf(
+            Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED,
+        )
+        return try {
+            resolver.query(list, columns, null, null, null)?.use { cursor ->
+                if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                    cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) return null
+                val result = ArrayList<Pair<Uri, DocumentInfo>>()
+                val modifiedColumn = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val documentId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val modified = modifiedColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getLong)
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(parent, documentId)
+                    result += uri to DocumentInfo(
+                        name, cursor.getString(2).orEmpty(), 0L,
+                        if (cursor.isNull(3)) -1L else cursor.getLong(3), modified,
+                    )
+                }
+                result
+            }
+        } catch (_: SecurityException) { null } catch (_: IllegalArgumentException) { null } catch (_: FileNotFoundException) { null }
+    }
+
+    // 下载文件名由 downloadFileName() 生成：「标题 [作品ID].扩展名」。
+    private fun workshopIdFromName(name: String, extensions: Set<String>?): String? {
+        val dot = name.lastIndexOf('.')
+        val hasExtension = dot > 0
+        if (extensions != null) {
+            if (!hasExtension || name.substring(dot + 1).lowercase() !in extensions) return null
+        } else if (hasExtension) return null
+        val stem = if (hasExtension) name.substring(0, dot) else name
+        if (!stem.endsWith("]")) return null
+        val open = stem.lastIndexOf(" [")
+        if (open <= 0) return null
+        return stem.substring(open + 2, stem.length - 1).takeIf { VideoLibrary.validId(it) }
+    }
+
+    /**
+     * 扫描自定义下载目录，把目录里已存在但索引里没有的作品（例如卸载重装后遗留的文件）按文件名
+     * 重新登记到本地库。只补充缺失或已失效的索引，不改动有效索引，也不修改任何文件。
+     * @return 新登记的作品数量
+     */
+    fun rescan(): Int {
+        if (!custom) return 0
+        var adopted = 0
+        for ((type, extensions) in listOf("video" to VideoLibrary.extensions, "scene" to setOf("mpkg"))) {
+            val directory = categoryDirectory(type) ?: continue
+            val documents = listDocuments(directory) ?: continue
+            val candidates = mutableMapOf<String, Pair<Uri, DocumentInfo>>()
+            for ((uri, entry) in documents) {
+                if (entry.name.startsWith(".") || entry.mime == Document.MIME_TYPE_DIR || entry.size <= 0) continue
+                val id = workshopIdFromName(entry.name, extensions) ?: continue
+                val current = candidates[id]
+                if (current == null || (entry.lastModified ?: 0L) > (current.second.lastModified ?: 0L)) {
+                    candidates[id] = uri to entry
+                }
+            }
+            for ((id, candidate) in candidates) {
+                val (uri, entry) = candidate
+                val existing = preferences.getString("$type:$id", null)?.let(Uri::parse)
+                if (existing != null && (sameDocument(existing, uri) || info(existing) != null)) continue
+                val editor = preferences.edit().putString("$type:$id", uri.toString())
+                if (preferences.getLong("addedAt:$type:$id", 0L) <= 0L) {
+                    editor.putLong("addedAt:$type:$id", DownloadOrder.timestamp(0L, entry.lastModified))
+                }
+                if (editor.commit()) adopted++
+            }
+        }
+        return adopted
     }
 
     private fun forgetIfMissing(key: String, uri: Uri): Boolean {

@@ -249,6 +249,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else withContext(Dispatchers.IO) { VideoLibrary(app).saveCover(id, path) }
                     }
                     "downloadFolderGet" -> withContext(Dispatchers.IO) { DownloadFolder(app).name() }
+                    "downloadFolderRescan" -> withContext(Dispatchers.IO) { DownloadFolder(app).rescan() }
                     "downloadFolderChoose" -> return@launch chooseFolder(result)
                     "downloadFolderReset" -> {
                         if (runtime.busy || folderPicker != null) throw UserFailure("请先结束当前操作")
