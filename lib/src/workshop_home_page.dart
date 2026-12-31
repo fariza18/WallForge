@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -19,6 +20,7 @@ import 'services/workshop_pages.dart';
 import 'services/workshop_repository.dart';
 import 'subscriptions_page.dart';
 import 'viewer.dart';
+import 'workshop_id.dart';
 import 'workshop_page_dock.dart';
 
 class WorkshopHomePage extends StatefulWidget {
@@ -310,14 +312,52 @@ class _HomeState extends State<WorkshopHomePage> {
     _switchBrowse();
   }
 
+  bool lookingUpId = false;
+
   void submit() {
     FocusScope.of(context).unfocus();
-    final refresh = search.text.trim() == query;
+    final text = search.text.trim();
+    final id = parseWorkshopId(text);
+    if (id != null) {
+      unawaited(_openWorkshopId(id));
+      return;
+    }
+    final refresh = text == query;
     if (!refresh || currentPage != 1) _saveCurrentCache();
-    query = search.text.trim();
+    query = text;
     currentPage = 1;
     totalPages = 1;
     _switchBrowse(forceRefresh: refresh);
+  }
+
+  Future<void> _openWorkshopId(String id) async {
+    if (lookingUpId) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    lookingUpId = true;
+    try {
+      final item = await repo.lookupItem(id, CancelToken());
+      if (!mounted) return;
+      if (item == null) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('未找到该作品，可能已下架或不是 Wallpaper Engine 作品'),
+          ),
+        );
+        return;
+      }
+      await navigator.push(
+        MaterialPageRoute(builder: (_) => Details(item, repo)),
+      );
+    } on Exception {
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('查询失败，请检查网络后重试')),
+        );
+      }
+    } finally {
+      lookingUpId = false;
+    }
   }
 
   void applyFilters(Filters value, {Ranking? ranking}) {

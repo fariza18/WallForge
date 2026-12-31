@@ -197,7 +197,7 @@ class BrowseSearch extends StatelessWidget {
                   horizontal: 10,
                   vertical: compact ? 5 : 7,
                 ),
-                hintText: subscriptions ? '搜索我的订阅' : '搜索创意工坊',
+                hintText: subscriptions ? '搜索我的订阅' : '搜索工坊 / 输入作品 ID',
                 hintStyle: TextStyle(
                   fontSize: font,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
