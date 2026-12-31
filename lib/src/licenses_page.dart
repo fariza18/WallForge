@@ -25,21 +25,32 @@ void registerNativeLicenses() {
 }
 
 class _CoreComponent {
-  const _CoreComponent(this.name, this.version, this.license);
+  const _CoreComponent(this.name, this.version, this.license, this.file);
   final String name;
   final String version;
   final String license;
+  final String file;
 }
 
 const _androidComponents = [
-  _CoreComponent('JavaSteam', '1.8.0', 'MIT'),
-  _CoreComponent('OkHttp', '5.3.2', 'Apache-2.0'),
-  _CoreComponent('Ktor Client', '3.3.3', 'Apache-2.0'),
-  _CoreComponent('Protocol Buffers', '4.31.1', 'BSD-3-Clause'),
-  _CoreComponent('SpongyCastle', '1.58.0.0', 'MIT-style'),
-  _CoreComponent('XZ for Java', '1.10', '0BSD'),
-  _CoreComponent('kotlinx.coroutines', '1.10.2', 'Apache-2.0'),
-  _CoreComponent('zstd-jni', '1.5.7-6', 'BSD-2-Clause'),
+  _CoreComponent('JavaSteam', '1.8.0', 'MIT', 'JavaSteam.txt'),
+  _CoreComponent('OkHttp', '5.3.2', 'Apache-2.0', 'OkHttp.txt'),
+  _CoreComponent('Ktor Client', '3.3.3', 'Apache-2.0', 'Ktor.txt'),
+  _CoreComponent(
+    'Protocol Buffers',
+    '4.31.1',
+    'BSD-3-Clause',
+    'protobuf-java.txt',
+  ),
+  _CoreComponent('SpongyCastle', '1.58.0.0', 'MIT-style', 'SpongyCastle.txt'),
+  _CoreComponent('XZ for Java', '1.10', '0BSD', 'XZ.txt'),
+  _CoreComponent(
+    'kotlinx.coroutines',
+    '1.10.2',
+    'Apache-2.0',
+    'kotlinx.coroutines.txt',
+  ),
+  _CoreComponent('zstd-jni', '1.5.7-6', 'BSD-2 / BSD-3', 'zstd-jni.txt'),
 ];
 
 class LicensesPage extends StatefulWidget {
@@ -85,17 +96,16 @@ class _LicensesPageState extends State<LicensesPage> {
     for (final path in assets) {
       try {
         parts.add(await rootBundle.loadString(path));
-      } catch (_) {}
+      } on FlutterError {
+        parts.add('无法读取许可正文：$path');
+      }
     }
     if (!mounted) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => _LicenseTextPage(
-          title: title,
-          subtitle: subtitle,
-          sections: parts.isEmpty ? const ['无法读取许可正文'] : parts,
-        ),
+        builder: (_) =>
+            _LicenseTextPage(title: title, subtitle: subtitle, sections: parts),
       ),
     );
   }
@@ -315,8 +325,8 @@ class _LicensesPageState extends State<LicensesPage> {
               context,
               Column(
                 children: [
-                  for (var i = 0; i < _androidComponents.length; i++) ...[
-                    if (i > 0)
+                  for (final component in _androidComponents) ...[
+                    if (component != _androidComponents.first)
                       const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       dense: true,
@@ -325,22 +335,36 @@ class _LicensesPageState extends State<LicensesPage> {
                         vertical: 2,
                       ),
                       title: Text(
-                        _androidComponents[i].name,
+                        component.name,
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
                       subtitle: Text(
-                        'v${_androidComponents[i].version}',
+                        'v${component.version}',
                         style: TextStyle(
                           fontSize: 12,
                           color: colors.onSurfaceVariant,
                         ),
                       ),
-                      trailing: _licensePill(
-                        context,
-                        _androidComponents[i].license,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _licensePill(context, component.license),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                      onTap: () => _openAssetLicense(
+                        title: component.name,
+                        subtitle:
+                            'v${component.version} · ${component.license}',
+                        assets: ['LICENSES/${component.file}'],
                       ),
                     ),
                   ],

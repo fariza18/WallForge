@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browse_controls.dart';
+import 'browse_header.dart';
 import 'cover.dart';
 import 'downloads.dart';
 import 'filters.dart';
@@ -16,7 +17,7 @@ import 'services/bridge.dart';
 import 'services/image_cache.dart';
 import 'services/workshop_pages.dart';
 import 'services/workshop_repository.dart';
-import 'settings_page.dart';
+import 'subscriptions_page.dart';
 import 'viewer.dart';
 import 'workshop_page_dock.dart';
 
@@ -52,6 +53,7 @@ class _HomeState extends State<WorkshopHomePage> {
   String query = '';
   late Filters filters = widget.saved?.filters ?? Filters();
   late Ranking sort = widget.saved?.sort ?? Ranking.year;
+  bool? _sizeAscending;
   BrowseMode _browseMode = browseLayoutSettings.value.browseMode;
   int currentPage = 1;
   int totalPages = 1;
@@ -155,6 +157,7 @@ class _HomeState extends State<WorkshopHomePage> {
     if (nextMode != _browseMode) {
       _saveCurrentCache();
       _browseMode = nextMode;
+      _sizeAscending = null;
       currentPage = 1;
       totalPages = 1;
       _switchBrowse();
@@ -319,16 +322,37 @@ class _HomeState extends State<WorkshopHomePage> {
 
   void applyFilters(Filters value, {Ranking? ranking}) {
     FocusScope.of(context).unfocus();
-    final changed = browseCacheKey(search.text, value, ranking ?? sort) != _group;
+    final changed =
+        browseCacheKey(search.text, value, ranking ?? sort) != _group;
     if (changed) _saveCurrentCache();
     query = search.text.trim();
     filters = value;
+    if (!_canSortSize) _sizeAscending = null;
     if (ranking != null) sort = ranking;
     unawaited(saveBrowseFilters(filters, sort));
     if (!changed && items.isNotEmpty && error == null) return;
     currentPage = 1;
     totalPages = 1;
     _switchBrowse();
+  }
+
+  bool get _canSortSize =>
+      _paged &&
+      filters.inGroup(types).length == 1 &&
+      filters.selected.contains('Video');
+
+  List<WorkshopItem> _displayItems() {
+    final ascending = _sizeAscending;
+    if (ascending == null) return items;
+    final indexed = items.indexed.toList();
+    indexed.sort((a, b) {
+      final x = a.$2.fileSize;
+      final y = b.$2.fileSize;
+      if ((x <= 0) != (y <= 0)) return x <= 0 ? 1 : -1;
+      if (x == y || x <= 0) return a.$1.compareTo(b.$1);
+      return ascending ? x.compareTo(y) : y.compareTo(x);
+    });
+    return [for (final entry in indexed) entry.$2];
   }
 
   Future<void> adjust() async {
@@ -341,9 +365,24 @@ class _HomeState extends State<WorkshopHomePage> {
     if (value != null && mounted) applyFilters(value);
   }
 
+  Future<void> openSubscriptions() async {
+    FocusScope.of(context).unfocus();
+    previewPriority.clearGrid();
+    final next = await Navigator.push<Filters>(
+      context,
+      PageRouteBuilder(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => SubscriptionsPage(repo, filters),
+      ),
+    );
+    if (mounted && next != null && next != filters) applyFilters(next);
+  }
+
   @override
   Widget build(BuildContext context) {
     final initial = loading && items.isEmpty;
+    final display = _displayItems();
     final selecting = selected.isNotEmpty;
     final orientation = MediaQuery.orientationOf(context);
     final landscape = orientation == Orientation.landscape;
@@ -362,22 +401,46 @@ class _HomeState extends State<WorkshopHomePage> {
       submit: submit,
       adjust: adjust,
       filters: filters,
-      sort: sort,
+      openSubscriptions: openSubscriptions,
+      sortOptions: [
+        for (final r in Ranking.values) r.label,
+        if (_canSortSize) ...['本页体积从小到大', '本页体积从大到小'],
+      ],
+      sortIndex: switch (_sizeAscending) {
+        null => sort.index,
+        true => Ranking.values.length,
+        false => Ranking.values.length + 1,
+      },
+      shortLabel: _sizeAscending != null
+          ? (_sizeAscending! ? '体积升序' : '体积降序')
+          : switch (sort) {
+              Ranking.year => '近一年热门',
+              Ranking.month => '近一月热门',
+              Ranking.week => '近一周热门',
+              Ranking.day => '近一天热门',
+              _ => null,
+            },
       showSearch: !landscape,
-      changeSort: (r) {
+      changeSort: (index) {
+        if (index >= Ranking.values.length) {
+          if (!_canSortSize) return;
+          previewPriority.clearGrid();
+          setState(() => _sizeAscending = index == Ranking.values.length);
+          if (scroll.hasClients) scroll.jumpTo(0);
+          return;
+        }
+        if (_sizeAscending != null) {
+          previewPriority.clearGrid();
+          setState(() => _sizeAscending = null);
+        }
+        final r = Ranking.values[index];
         if (r != sort) applyFilters(filters, ranking: r);
       },
       changeFilters: applyFilters,
     );
-    final inline =
-        landscape &&
-        !hasDownloads &&
-        width >= 700 &&
-        MediaQuery.textScalerOf(context).scale(16) <= 18;
     final showPageDock =
         _paged && !selecting && (items.isNotEmpty || totalPages > 1);
     final canvas = Theme.of(context).colorScheme.surfaceContainerLowest;
-    final status = DownloadStatus(onTap: () => showDownloads(context));
     return PopScope(
       canPop: !selecting,
       onPopInvokedWithResult: (popped, _) {
@@ -417,131 +480,42 @@ class _HomeState extends State<WorkshopHomePage> {
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   slivers: [
-                    SliverAppBar(
-                      backgroundColor: canvas,
-                      pinned: selecting || hasDownloads,
-                      floating: true,
-                      snap: true,
-                      primary: false,
-                      titleSpacing: 12,
-                      toolbarHeight: landscape ? 48 : 52,
-                      leading: selecting
-                          ? IconButton(
-                              tooltip: '退出多选',
-                              icon: const Icon(Icons.close_rounded),
-                              onPressed: sending
-                                  ? null
-                                  : () => setState(selected.clear),
-                            )
-                          : null,
-                      title: selecting
-                          ? Text(
-                              '已选 ${selected.length} 项',
-                              style: const TextStyle(fontSize: 16),
-                            )
-                          : landscape
-                          ? Row(
-                              spacing: 10,
-                              children: [
-                                Flexible(
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 292),
-                                    child: BrowseSearch(
-                                      search: search,
-                                      submit: submit,
-                                      adjust: adjust,
-                                      compact: true,
-                                    ),
-                                  ),
-                                ),
-                                if (hasDownloads) Flexible(child: status),
-                                if (inline)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 2),
-                                    child: SizedBox(width: 326, child: controls),
-                                  ),
-                              ],
-                            )
-                          : Row(
-                              children: [
-                                Icon(
-                                  Icons.blur_on_rounded,
-                                  size: 27,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
-                                const SizedBox(width: 4),
-                                if (width >= 330 || !hasDownloads)
-                                  const Text(
-                                    '轻幕',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 20,
-                                      letterSpacing: 1,
-                                    ),
-                                  ),
-                                if (hasDownloads) ...[
-                                  const SizedBox(width: 10),
-                                  Expanded(child: status),
-                                ],
-                              ],
-                            ),
-                      actions: selecting
-                          ? [
-                              TextButton.icon(
-                                onPressed: sending ? null : downloadSelected,
-                                icon: const Icon(Icons.download_rounded),
-                                label: const Text('下载'),
-                              ),
-                              const SizedBox(width: 8),
-                            ]
-                          : [
-                              IconButton(
-                                tooltip: '设置',
-                                icon: const Icon(Icons.settings_outlined),
-                                onPressed: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => const SettingsPage(),
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: '本地库',
-                                icon: const Icon(Icons.video_library_outlined),
-                                onPressed: () => showDownloads(context),
-                              ),
-                              ValueListenableBuilder(
-                                valueListenable: snapshot,
-                                builder: (context, s, _) => IconButton(
-                                  tooltip: 'Steam 账号',
-                                  onPressed: () => account(context),
-                                  icon: SteamAvatar(s),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                            ],
+                    ...browseHeader(
+                      context,
+                      controls: controls,
+                      hasDownloads: hasDownloads,
+                      selectedCount: selected.length,
+                      sending: sending,
+                      clearSelection: () => setState(selected.clear),
+                      downloadSelected: downloadSelected,
                     ),
-                    if (!inline && !selecting)
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        sliver: SliverToBoxAdapter(child: controls),
-                      ),
                     if (initial || items.isNotEmpty)
                       SliverPadding(
-                        padding: EdgeInsets.fromLTRB(16, landscape ? 3 : 0, 16, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          landscape ? 3 : 0,
+                          16,
+                          0,
+                        ),
                         sliver: SliverGrid.builder(
                           gridDelegate: WorkshopGrid(
                             items.length,
                             columns,
                             landscape,
-                            (first, last, ahead) =>
-                                previewPriority.update(items, first, last, ahead),
+                            (first, last, ahead) => previewPriority.update(
+                              display,
+                              first,
+                              last,
+                              ahead,
+                            ),
                           ),
                           itemCount: initial ? 6 : items.length,
                           itemBuilder: (context, i) {
                             if (initial) return const BrowsePlaceholderCard();
-                            final item = items[i];
-                            final canDownload = _downloadableTypes.contains(item.type);
+                            final item = display[i];
+                            final canDownload = _downloadableTypes.contains(
+                              item.type,
+                            );
                             return WallpaperTile(
                               item,
                               key: ValueKey(item.id),
@@ -549,8 +523,9 @@ class _HomeState extends State<WorkshopHomePage> {
                               selected: selecting && canDownload
                                   ? selected.containsKey(item.id)
                                   : null,
-                              onLongPress:
-                                  canDownload ? () => toggleDownload(item) : null,
+                              onLongPress: canDownload
+                                  ? () => toggleDownload(item)
+                                  : null,
                               onTap: selecting
                                   ? () => toggleDownload(item)
                                   : () => Navigator.push(

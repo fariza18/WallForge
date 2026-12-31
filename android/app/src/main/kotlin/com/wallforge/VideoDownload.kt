@@ -1,6 +1,7 @@
 package com.wallforge
 
 import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.enums.EDepotFileFlag
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetDetails_Request
 import `in`.dragonbra.javasteam.steam.cdn.Client
 import `in`.dragonbra.javasteam.steam.cdn.DepotChunk
@@ -23,6 +24,40 @@ import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
 private data class Authorization(val manifestId: Long, val code: ULong, val servers: List<Server>)
+
+private fun FileData.isRegularResource() = linkTarget.isNullOrEmpty() &&
+    EDepotFileFlag.Symlink !in flags && EDepotFileFlag.Directory !in flags
+
+internal fun webResourceName(file: FileData): String? {
+    if (!file.isRegularResource()) return null
+    val path = try {
+        PkgArchive.validatePath(file.fileName.replace('\\', '/'))
+    } catch (_: IllegalArgumentException) {
+        throw UserFailure("作品资源路径无效")
+    }
+    return if (path.equals("project.json", true)) "project.json" else path
+}
+
+internal fun prepareScenePreview(folder: File, files: List<FileData>, project: JSONObject): Pair<FileData, String>? {
+    val declared = project.scenePreviewName()
+    val extensions = listOf("gif", "png", "jpg", "jpeg")
+    val selected = files.filter {
+        val path = it.fileName.replace('\\', '/')
+        val extension = path.substringAfterLast('.').lowercase()
+        it.totalSize > 0 && extension in extensions &&
+            (path.equals(declared, true) || path.substringAfterLast('/').equals("preview.$extension", true))
+    }.minByOrNull {
+        if (it.fileName.replace('\\', '/').equals(declared, true)) -1
+        else extensions.indexOf(it.fileName.substringAfterLast('.').lowercase())
+    }
+    val name = selected?.let { "workshop_preview.${it.fileName.substringAfterLast('.').lowercase()}" }
+    for (old in folder.listFiles() ?: throw UserFailure("无法读取场景暂存目录")) {
+        if (old.name.startsWith("workshop_preview.") && old.name != name && !old.delete()) {
+            throw UserFailure("无法清理旧场景预览图")
+        }
+    }
+    return if (selected != null && name != null) selected to name else null
+}
 
 internal class WebDownloadProgress(
     fileCount: Int,
@@ -252,7 +287,7 @@ internal class VideoDownload(
                 val manifest = requests.fetch(nodes, ContentStage.MANIFEST) { server, grant ->
                     cdn.readManifest(auth.manifestId, auth.code, server, key, grant?.token)
                 }
-                val files = manifest.files.filter { it.linkTarget.isNullOrEmpty() }
+                val files = manifest.files.filter { it.isRegularResource() }
                 fun exact(path: String) = files.singleOrNull {
                     it.fileName.replace('\\', '/').equals(path, true)
                 } ?: throw UserFailure("作品清单未找到唯一的目标文件")
@@ -278,40 +313,24 @@ internal class VideoDownload(
                 if (packageFiles.isEmpty()) {
                     throw UserFailure("暂不支持未打包 scene.pkg 的场景作品")
                 }
-                val preview = files.filter {
-                    val name = it.fileName.replace('\\', '/').substringAfterLast('/').lowercase()
-                    name in setOf("preview.gif", "preview.jpg", "preview.jpeg", "preview.png")
-                }.minByOrNull {
-                    when (it.fileName.substringAfterLast('.').lowercase()) {
-                        "gif" -> 0
-                        "png" -> 1
-                        else -> 2
-                    }
-                }
-                val sceneFiles = listOf(packageFiles.single())
-                val transfers = (sceneFiles + listOfNotNull(preview?.takeUnless { it in sceneFiles }))
-                    .distinctBy { it.fileName }
-                if (transfers.any { it.totalSize !in 1..0xffff_ffffL }) {
+                val preview = prepareScenePreview(folder, files, project)
+                val transfers = listOfNotNull(packageFiles.single() to "scene.pkg", preview)
+                if (transfers.any { it.first.totalSize !in 1..0xffff_ffffL }) {
                     throw UserFailure("场景资源大小异常")
                 }
-                val total = transfers.sumOf { it.totalSize }
+                val total = transfers.sumOf { it.first.totalSize }
                 if (total !in 1..0xffff_ffffL) throw UserFailure("场景包过大")
                 try {
                     routing.transfer(nodes.provenServer()) { resourceNodes ->
                     nodes = resourceNodes
                     var base = 0L
                     status("正在下载场景资源")
-                    for (file in transfers) {
+                    for ((file, targetName) in transfers) {
                         currentCoroutineContext().ensureActive()
-                        val normalized = try {
+                        try {
                             PkgArchive.validatePath(file.fileName)
                         } catch (_: IllegalArgumentException) {
                             throw UserFailure("作品资源路径无效")
-                        }
-                        val targetName = when {
-                            file === packageFiles.single() -> "scene.pkg"
-                            preview === file -> "workshop_preview.${normalized.substringAfterLast('.', "img")}"
-                            else -> normalized
                         }
                         val target = safeTarget(folder, targetName)
                         target.parentFile?.mkdirs()
@@ -358,15 +377,11 @@ internal class VideoDownload(
                 val manifest = requests.fetch(nodes, ContentStage.MANIFEST) { server, grant ->
                     cdn.readManifest(auth.manifestId, auth.code, server, key, grant?.token)
                 }
-                val files = manifest.files.filter {
-                    it.linkTarget.isNullOrEmpty() && !(it.totalSize == 0L && it.chunks.isEmpty())
-                }
-                val names = files.map {
-                    try { PkgArchive.validatePath(it.fileName.replace('\\', '/')) }
-                    catch (_: IllegalArgumentException) { throw UserFailure("作品资源路径无效") }
-                }
+                val (files, names) = manifest.files.mapNotNull { file ->
+                    webResourceName(file)?.let { file to it }
+                }.unzip()
                 val foldedNames = names.map { it.lowercase(Locale.ROOT) }.toSet()
-                if (foldedNames.size != names.size || names.any { it.equals(".wallforge-title", true) }) {
+                if (foldedNames.size != names.size || names.any(WebPaths::isTitle)) {
                     throw UserFailure("作品清单包含重复或保留路径")
                 }
                 if (names.any { name ->
@@ -374,7 +389,7 @@ internal class VideoDownload(
                         name.split('/').take(index + 1).joinToString("/").lowercase(Locale.ROOT) in foldedNames
                     }
                 }) throw UserFailure("作品清单包含冲突路径")
-                val description = files.singleOrNull { it.fileName == "project.json" }
+                val description = files.getOrNull(names.indexOf("project.json"))
                     ?: throw UserFailure("作品清单缺少唯一的 project.json")
                 if (description.totalSize !in 1..(4L shl 20)) throw UserFailure("作品描述大小异常")
                 val projectPath = WebPaths.resolve(folder, "project.json")
@@ -389,7 +404,7 @@ internal class VideoDownload(
                     throw UserFailure("作品清单未找到有效网页入口")
                 }
                 val transfers = files.filter { it !== description }
-                if (transfers.any { it.totalSize !in 1..0xffff_ffffL }) throw UserFailure("网页资源大小异常")
+                if (transfers.any { it.totalSize !in 0..0xffff_ffffL }) throw UserFailure("网页资源大小异常")
                 val total = transfers.sumOf { it.totalSize }
                 if (total !in 0..0xffff_ffffL) throw UserFailure("网页作品过大")
                 status("正在下载网页资源")
@@ -430,7 +445,7 @@ internal class VideoDownload(
                 }
                 if (total == 0L) report(0, 0)
                 WebLibrary.validateEntry(folder, project)
-                val allowed = names.toSet() + ".wallforge-title"
+                val allowed = names.toSet() + WebPaths.TITLE_FILE
                 WebPaths.files(folder).filter { it.relativeTo(folder).invariantSeparatorsPath !in allowed }
                     .forEach { if (!it.delete()) throw UserFailure("无法清理过期网页资源") }
                 folder.walkBottomUp().filter { it != folder && it.isDirectory && it.list()?.isEmpty() == true }
@@ -465,7 +480,7 @@ internal class VideoDownload(
         val target = File(root, name)
         val rootPath = root.canonicalFile.toPath()
         require(target.canonicalFile.toPath().startsWith(rootPath)) { "Scene path escaped staging directory" }
-        var current: File? = target.parentFile
+        var current: File? = target
         while (current != null && current.toPath().startsWith(rootPath)) {
             require(!java.nio.file.Files.isSymbolicLink(current.toPath())) { "Scene staging path contains a symlink" }
             if (current == root) break

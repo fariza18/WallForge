@@ -27,7 +27,6 @@ internal data class WebAsset(
 internal enum class WebResourceKind { HTML, SCRIPT, STYLE, IMAGE, VIDEO, AUDIO, FONT, WASM, OTHER }
 
 internal class WebWallpaperAssets(private val folder: File, private val id: String, private val entry: String) {
-    val entryPath get() = entry
     val entryUrl get() = "$ORIGIN/$id/" + entry.split('/').joinToString("/") {
         java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
     }
@@ -59,7 +58,7 @@ internal class WebWallpaperAssets(private val folder: File, private val id: Stri
             val path = uri.path.removePrefix("/$id/")
             if ('\\' in path || '\u0000' in path) return denied("invalid-path")
             val file = WebPaths.resolve(folder, path)
-            if (!file.isFile || file.name == ".wallforge-title") return denied("missing-local-file")
+            if (!file.isFile || WebPaths.isTitle(path)) return denied("missing-local-file")
             val mime = mime(file.extension)
             val isHtml = file.extension.equals("html", true) || file.extension.equals("htm", true)
             val html = if (document && isHtml) {

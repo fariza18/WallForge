@@ -5,7 +5,6 @@ import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.CAuthentication_BeginAuthSessionViaQR_Response
 import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.networking.steam3.IConnectionFactory
-import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_QueryFiles_Request
 import `in`.dragonbra.javasteam.rpc.service.PublishedFile
 import `in`.dragonbra.javasteam.steam.authentication.*
@@ -16,23 +15,20 @@ import `in`.dragonbra.javasteam.steam.handlers.steamfriends.SteamFriends
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.SteamUser
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
-import `in`.dragonbra.javasteam.steam.steamclient.AsyncJobFailedException
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
-import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.future.await
 import okhttp3.OkHttpClient
 
 const val APP_ID = 431960
-open class UserFailure(message: String) : Exception(message)
+open class UserFailure(message: String, val steamResult: EResult? = null) : Exception(message)
 class SteamSession(
     private val preferredEndpoint: String? = null,
     private val update: (String,String,String)->Unit = {_,_,_->},
-) : IAuthenticator {
+) {
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val route = "默认网络"
     private val http = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
@@ -40,7 +36,9 @@ class SteamSession(
     @Volatile private var link = Link()
     val client get() = link.client
     val published get() = link.published
-    @Volatile private var pending: CompletableFuture<String>? = null
+    @Volatile private var challenge: SteamGuard? = null
+    val guardKind get() = challenge?.codeKind
+    fun guard(code: String) = challenge?.submit(code) == true
     val ready get() = link.state.online && client.isConnected && scope.isActive
     val endpoint get() = link.server?.let { "${it.host}:${it.port}" }
 
@@ -104,7 +102,15 @@ class SteamSession(
         suspend fun checkLogin() {
             withTimeoutOrNull(30000) { state.logged.await() }
                 ?: throw SteamLinkLost("等待 Steam 登录结果超时（$route）")
-            if (ended.isCompleted || !client.isConnected) throw ended.await()
+            disconnectReason()?.let { throw it }
+        }
+
+        suspend fun disconnectReason(): UserFailure? {
+            if (ended.isCompleted) return ended.await()
+            if (client.isConnected) return null
+            // The SDK marks the client disconnected just before queuing the reason.
+            return withTimeoutOrNull(1500) { ended.await() }
+                ?: failure?.asLoginError(route) ?: SteamLinkLost("Steam 连接已断开（$route）")
         }
 
         fun close() {
@@ -113,13 +119,12 @@ class SteamSession(
         }
     }
 
-    private suspend fun authenticate(name: String?, password: String?) = coroutineScope {
+    private suspend fun authenticate(name: String?, password: String?) = steamAuthRequest({ link.disconnectReason() }) {
         val details = AuthSessionDetails().apply {
             username = name
             this.password = password
             deviceFriendlyName = "WallForge Android"
             persistentSession = true
-            if (name != null) authenticator = this@SteamSession
         }
         val result = if (name == null) {
             val qr = client.authentication.beginAuthSessionViaQR(details, this).await()
@@ -133,9 +138,17 @@ class SteamSession(
             } finally {
                 details.password = null
             }
-            if (auth.allowedConfirmations.firstOrNull()?.confirmationType == k_EAuthSessionGuardType_DeviceConfirmation) {
-                acceptDeviceConfirmation()
-                waitForConfirmation(auth)
+            val methods = auth.allowedConfirmations.map { it.confirmationType }
+            val guard = SteamGuard(methods, update)
+            if (guard.supported) {
+                challenge = guard
+                try {
+                    guard.start()
+                    waitForConfirmation(auth, guard)
+                } finally {
+                    guard.clear()
+                    challenge = null
+                }
             } else {
                 auth.pollingWaitForResult(this).await()
             }
@@ -143,11 +156,15 @@ class SteamSession(
         result.accountName to result.refreshToken
     }
 
-    private suspend fun connectFast(previousHost: String? = null, challengeUrl: String? = null) {
-        val chosen = withTimeoutOrNull(35000) {
-            connectSteamParallel(
+    private suspend fun connectFast(previousHost: String? = null, auth: AuthSession? = null) {
+        link.close()
+        fun report(message: String) = loginConnectionStatus(
+            (auth as? QrAuthSession)?.challengeUrl, message, confirming = challenge?.mobile == true, update = update,
+        )
+        suspend fun open(): Link {
+            return connectSteamParallel(
                 route = route,
-                report = { loginConnectionStatus(challengeUrl, it, update) },
+                report = ::report,
                 load = { SteamDirectory.load(link.client.configuration, 6) },
                 previousHost = previousHost,
                 preferred = preferredEndpoint?.let(ServerRecord::createWebSocketServer),
@@ -171,10 +188,14 @@ class SteamSession(
                 },
                 discard = { it.close() },
             )
+        }
+        val chosen = withTimeoutOrNull(35000) {
+            if (previousHost == null) open() else {
+                report("正在重新连接 Steam")
+                reconnectSteam(connect = ::open)
+            }
         } ?: throw SteamLinkLost("连接 Steam 登录服务器超时（$route）")
-        val previous = link
         link = chosen
-        previous.close()
         link.startReader()
     }
 
@@ -187,7 +208,7 @@ class SteamSession(
         finishSteamLogin(reconnect = { reconnect() }) {
             AppLog.record(Event.LOGON)
             update("connecting", "正在完成登录", "")
-            if (!client.isConnected || link.ended.isCompleted) throw link.ended.await()
+            link.disconnectReason()?.let { throw it }
             client.getHandler<SteamUser>()!!.logOn(LogOnDetails(
                 username = credentials.first, accessToken = credentials.second, shouldRememberPassword = true,
             ))
@@ -197,56 +218,42 @@ class SteamSession(
     }
 
     suspend fun awaitDisconnect(): UserFailure = link.ended.await()
-    private suspend fun CoroutineScope.waitForConfirmation(auth: AuthSession): AuthPollResult {
+    private suspend fun CoroutineScope.waitForConfirmation(auth: AuthSession, guard: SteamGuard? = null): AuthPollResult {
         var activeAuth = auth
+        val interval = (auth.pollingInterval * 1000).toLong().coerceAtLeast(1000)
         return pollAuthWithReconnect(
             poll = {
-                delay((activeAuth.pollingInterval * 1000).toLong().coerceAtLeast(1000))
-                activeAuth.pollAuthSessionStatus(this).await()
+                if (guard == null) delay(interval) else {
+                    val shouldPoll = guard.beforePoll(interval) { value, type ->
+                        try {
+                            link.disconnectReason()?.let { throw it }
+                            steamAuthRequest({ link.disconnectReason() }) {
+                                (auth as CredentialsAuthSession).sendSteamGuardCode(value, type, this).await()
+                            }
+                        } catch (e: SteamLinkLost) {
+                            if (!guard.mobile) throw UserFailure("验证码提交时连接中断，请重新登录")
+                            throw e
+                        }
+                    }
+                    if (!shouldPoll) return@pollAuthWithReconnect null
+                }
+                link.disconnectReason()?.let { throw it }
+                steamAuthRequest({ link.disconnectReason() }) {
+                    activeAuth.pollAuthSessionStatus(this).await()
+                }
             },
-            recoverable = ::isRecoverableAuthDisconnect,
             reconnect = {
+                // A rebound SDK session can resume polling, but cannot submit a code on the old link.
+                guard?.clear()
                 reconnect(activeAuth)
                 activeAuth = rebindAuthSession(activeAuth, this)
             }
         )
     }
 
-    private suspend fun isRecoverableAuthDisconnect(error: Throwable): Boolean {
-        val causes = generateSequence(error) { it.cause }
-        val authError = causes.filterIsInstance<AuthenticationException>().firstOrNull()
-        val temporaryResults = setOf(
-            EResult.NoConnection,
-            EResult.Timeout,
-            EResult.ServiceUnavailable,
-            EResult.TryAnotherCM,
-        )
-        if (authError?.result != null && authError.result !in temporaryResults) return false
-
-        val current = link
-        val ended = when {
-            current.ended.isCompleted -> current.ended.await()
-            !current.client.isConnected ->
-                withTimeoutOrNull(1500) { current.ended.await() }
-            else -> null
-        }
-        if (ended != null && ended !is SteamLinkLost) throw ended
-        if (ended is SteamLinkLost) return true
-        if (authError?.result in temporaryResults) return true
-        return !current.client.isConnected && causes.any {
-            it is AsyncJobFailedException || it is IOException || it is java.util.concurrent.CancellationException
-        }
-    }
-
     private suspend fun reconnect(auth: AuthSession? = null) {
         AppLog.record(Event.RECONNECT)
-        val previous = link
-        previous.close()
-        val challengeUrl = (auth as? QrAuthSession)?.challengeUrl
-        loginConnectionStatus(challengeUrl, "正在重新连接 Steam", update)
-        delay(700)
-        link = Link()
-        connectFast(previous.server?.host, challengeUrl)
+        connectFast(link.server?.host, auth)
     }
 
     private fun rebindAuthSession(auth: AuthSession, parentScope: CoroutineScope): AuthSession {
@@ -265,6 +272,8 @@ class SteamSession(
                 update("qr", "用 Steam 手机应用扫描二维码并确认", qr.challengeUrl)
             }
         }
+        if (challenge?.mobile == true) update("confirm", "请切换到 Steam 手机应用确认登录", "")
+        else update("connecting", "正在完成登录", "")
         return AuthSession(
             authentication = link.client.authentication,
             authenticator = auth.authenticator,
@@ -276,24 +285,13 @@ class SteamSession(
         )
     }
     fun close() {
-        pending?.cancel(true)
+        challenge?.clear()
         scope.cancel()
         link.close()
         http.dispatcher.cancelAll()
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()
     }
-    private fun prompt(text:String, wrong:Boolean) = CompletableFuture<String>().also {
-        pending=it
-        update("code", if(wrong) "验证码有误，请重新输入" else text, "")
-    }
-    override fun getDeviceCode(previousCodeWasIncorrect:Boolean) = prompt("请输入 Steam 令牌验证码",previousCodeWasIncorrect)
-    override fun getEmailCode(email:String?,previousCodeWasIncorrect:Boolean) = prompt("请输入 Steam 发到邮箱的验证码",previousCodeWasIncorrect)
-    override fun acceptDeviceConfirmation():CompletableFuture<Boolean> {
-        update("confirm","请切换到 Steam 手机应用确认登录", "")
-        return CompletableFuture.completedFuture(true)
-    }
-    fun guard(code:String) = pending?.complete(code)==true
 
     suspend fun connectAnonymous() {
         if (ready) return
@@ -310,31 +308,30 @@ class SteamSession(
         val result = published.queryFiles(request).await()
         result.result.requireSuccess("Steam 暂时无法提供工坊列表")
         val data = result.body
-        val files = data.publishedfiledetailsList.filter { it.consumerAppid == APP_ID && !it.banned }
-        val rows = files.map { row ->
-            mapOf(
-                "consumer_appid" to row.consumerAppid, "publishedfileid" to row.publishedfileid.toString(),
-                "creator" to row.creator.toString(), "preview_url" to row.previewUrl, "title" to row.title,
-                "short_description" to row.shortDescription, "time_updated" to row.timeUpdated,
-                "file_size" to row.fileSize, "tags" to row.tagsList.map { mapOf("tag" to it.tag) },
-            )
-        }
-        return mapOf("results" to rows, "total_pages" to (data.total + request.numperpage - 1) / request.numperpage)
+        return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
+    }
+
+    suspend fun subscriptions(page: Int, byUpdate: Boolean): Map<String, Any> {
+        val id = client.steamID?.convertToUInt64() ?: throw UserFailure("请先登录 Steam")
+        val request = subscriptionQuery(id, page, byUpdate)
+        val result = published.getUserFiles(request).await()
+        result.result.requireSuccess("Steam 暂时无法提供订阅列表")
+        val data = result.body
+        return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
     }
 }
 
 internal suspend fun <T> pollAuthWithReconnect(
     poll: suspend () -> T?,
-    recoverable: suspend (Throwable) -> Boolean,
     reconnect: suspend () -> Unit,
 ): T {
     var reconnects = 0
     while (true) {
         try {
             poll()?.let { return it }
-        } catch (error: Exception) {
+        } catch (error: SteamLinkLost) {
             currentCoroutineContext().ensureActive()
-            if (reconnects >= 2 || !recoverable(error)) throw error
+            if (reconnects >= 2) throw error
             reconnects++
             reconnect()
         }
@@ -344,10 +341,14 @@ internal suspend fun <T> pollAuthWithReconnect(
 internal fun loginConnectionStatus(
     challengeUrl: String?,
     message: String,
+    confirming: Boolean = false,
     update: (String, String, String) -> Unit,
 ) {
-    if (challengeUrl == null) update("connecting", message, "")
-    else update("qr", "连接恢复中，仍可继续扫码确认", challengeUrl)
+    when {
+        challengeUrl != null -> update("qr", "连接恢复中，仍可继续扫码确认", challengeUrl)
+        confirming -> update("confirm", "连接恢复中，仍可在 Steam 手机应用确认登录", "")
+        else -> update("connecting", message, "")
+    }
 }
 
 class SavedLoginRejected(message: String) : UserFailure(message)

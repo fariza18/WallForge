@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'browse_sort.dart';
 import 'filters.dart';
 import 'workshop_page_dock.dart';
 import 'theme.dart';
@@ -10,21 +11,28 @@ class BrowseControls extends StatelessWidget {
   const BrowseControls({
     super.key,
     required this.search,
-    this.showSearch = true,
+    required this.showSearch,
     required this.submit,
     required this.adjust,
     required this.filters,
-    required this.sort,
-    required this.changeSort,
     required this.changeFilters,
+    required this.sortOptions,
+    required this.sortIndex,
+    required this.changeSort,
+    this.openSubscriptions,
+    this.shortLabel,
   });
   final bool showSearch;
   final TextEditingController search;
   final VoidCallback submit, adjust;
   final Filters filters;
-  final Ranking sort;
-  final ValueChanged<Ranking> changeSort;
   final ValueChanged<Filters> changeFilters;
+  final VoidCallback? openSubscriptions;
+  final List<String> sortOptions;
+  final int sortIndex;
+  final String? shortLabel;
+  final ValueChanged<int> changeSort;
+  bool get subscriptions => openSubscriptions == null;
 
   String? get quickType {
     final selected = filters.inGroup(types);
@@ -38,371 +46,120 @@ class BrowseControls extends StatelessWidget {
         : null;
   }
 
+  void select(String key) {
+    if (key == quickType) {
+      if (subscriptions) changeFilters(filters);
+      return;
+    }
+    changeFilters(
+      Filters(
+        {...filters.selected}
+          ..removeAll(types.keys)
+          ..addAll(key.isEmpty ? types.keys : [key]),
+      ).withMobile(filters.mobileOnly && key != 'Web'),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final type = quickType;
-    void replaceGroup(Map<String, String> group, Iterable<String> values) {
-      changeFilters(
-        Filters(
-          {...filters.selected}
-            ..removeAll(group.keys)
-            ..addAll(values),
-        ).withMobile(
-          filters.mobileOnly &&
-              !(group == types && values.length == 1 && values.first == 'Web'),
-        ),
-      );
-    }
-
+    final colors = Theme.of(context).colorScheme;
+    final type = subscriptions ? null : quickType;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (showSearch) ...[
-          BrowseSearch(search: search, submit: submit, adjust: adjust),
+          BrowseSearch(
+            search: search,
+            submit: submit,
+            adjust: adjust,
+            subscriptions: subscriptions,
+          ),
           const SizedBox(height: 2),
         ],
-        Row(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final option in quickTypes.entries)
-                      Semantics(
-                        selected: option.key == type,
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: type == option.key
-                                ? Theme.of(context).colorScheme.primary
-                                : Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                            minimumSize: Size(46, showSearch ? 44 : 40),
-                            padding: const EdgeInsets.symmetric(horizontal: 7),
-                          ),
-                          onPressed: () {
-                            if (option.key != type) {
-                              replaceGroup(
-                                types,
-                                option.key.isEmpty ? types.keys : [option.key],
-                              );
-                            }
-                          },
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox(height: showSearch ? 4 : 2),
-                              Text(
-                                option.value,
-                                style: TextStyle(
-                                  fontWeight: type == option.key
-                                      ? FontWeight.w800
-                                      : FontWeight.w500,
-                                  fontSize: 14,
-                                ),
-                              ),
-                              const SizedBox(height: 5),
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 160),
-                                width: option.key == type ? 18 : 0,
-                                height: 3,
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context).colorScheme.primary,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                              ),
-                            ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final scaler = MediaQuery.textScalerOf(context);
+            final iconOnly = width < 260 + scaler.scale(13) * 5;
+            final tabWidth = width >= 356 ? 48.0 : 44.0;
+            Widget tab(String label, bool active, VoidCallback? onTap) =>
+                Semantics(
+                  selected: active,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: active
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                      minimumSize: Size(tabWidth, showSearch ? 44 : 40),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    onPressed: onTap ?? () {},
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(height: showSearch ? 4 : 2),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontWeight: active
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            fontSize: 14,
                           ),
                         ),
-                      ),
-                  ],
+                        const SizedBox(height: 5),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: active ? 18 : 0,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+            return Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final option in quickTypes.entries)
+                          tab(
+                            option.value,
+                            option.key == type,
+                            () => select(option.key),
+                          ),
+                        Container(
+                          width: 1,
+                          height: 14,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          color: colors.outlineVariant,
+                        ),
+                        tab('订阅', subscriptions, openSubscriptions),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            _SortDropdownButton(
-              sort: sort,
-              compact: !showSearch,
-              onSelected: changeSort,
-            ),
-          ],
+                BrowseSortDropdown(
+                  options: sortOptions,
+                  index: sortIndex,
+                  shortLabel: shortLabel,
+                  iconOnly: iconOnly,
+                  compact: !showSearch,
+                  onSelected: changeSort,
+                ),
+              ],
+            );
+          },
         ),
         if (showSearch) const SizedBox(height: 4),
       ],
-    );
-  }
-}
-
-class _SortDropdownButton extends StatefulWidget {
-  const _SortDropdownButton({
-    required this.sort,
-    required this.compact,
-    required this.onSelected,
-  });
-
-  final Ranking sort;
-  final bool compact;
-  final ValueChanged<Ranking> onSelected;
-
-  @override
-  State<_SortDropdownButton> createState() => _SortDropdownButtonState();
-}
-
-class _SortDropdownButtonState extends State<_SortDropdownButton> {
-  bool _open = false;
-
-  String get _shortLabel => switch (widget.sort) {
-    Ranking.year => '近一年热门',
-    Ranking.month => '近一月热门',
-    Ranking.week => '近一周热门',
-    Ranking.day => '近一天热门',
-    _ => widget.sort.label,
-  };
-
-  Future<void> _openMenu() async {
-    if (_open) return;
-    final box = context.findRenderObject() as RenderBox?;
-    final overlay =
-        Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (box == null || overlay == null) return;
-    final rect = Rect.fromPoints(
-      box.localToGlobal(Offset.zero, ancestor: overlay),
-      box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
-    );
-    setState(() => _open = true);
-    try {
-      final picked = await Navigator.of(context).push<Ranking>(
-        _SortDropdownRoute(anchor: rect, selected: widget.sort),
-      );
-      if (picked != null && mounted) widget.onSelected(picked);
-    } finally {
-      if (mounted) setState(() => _open = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: '排序',
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: _openMenu,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 6,
-              vertical: widget.compact ? 8 : 11,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _shortLabel,
-                  style: TextStyle(
-                    color: _open ? colors.primary : colors.onSurfaceVariant,
-                    fontSize: 13,
-                    fontWeight: _open ? FontWeight.w600 : FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(width: 2),
-                AnimatedRotation(
-                  turns: _open ? 0.5 : 0.0,
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  child: Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 19,
-                    color: _open ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SortDropdownRoute extends PopupRoute<Ranking> {
-  _SortDropdownRoute({required this.anchor, required this.selected});
-
-  final Rect anchor;
-  final Ranking selected;
-  CurvedAnimation? _curvedAnimation;
-
-  @override
-  Color? get barrierColor => Colors.black.withValues(alpha: 0.08);
-
-  @override
-  bool get barrierDismissible => true;
-
-  @override
-  String get barrierLabel => '关闭排序菜单';
-
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 200);
-
-  @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 140);
-
-  @override
-  void dispose() {
-    _curvedAnimation?.dispose();
-    _curvedAnimation = null;
-    super.dispose();
-  }
-
-  @override
-  Widget buildPage(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final screen = MediaQuery.sizeOf(context);
-    final padding = MediaQuery.paddingOf(context);
-    const margin = 12.0;
-    final maxMenuWidth = (screen.width - padding.horizontal - margin * 2)
-        .clamp(140.0, 192.0);
-    final minTop = padding.top + margin;
-    final maxTop = (screen.height - padding.bottom - 160).clamp(
-      minTop,
-      screen.height,
-    );
-    final top = (anchor.bottom + 6).clamp(minTop, maxTop);
-    final maxHeight = (screen.height - padding.bottom - top - margin).clamp(
-      120.0,
-      380.0,
-    );
-    final minRight = padding.right + margin;
-    final maxRight = (screen.width - padding.left - maxMenuWidth - margin)
-        .clamp(minRight, screen.width);
-    final right = (screen.width - anchor.right).clamp(minRight, maxRight);
-
-    if (_curvedAnimation?.parent != animation) {
-      _curvedAnimation?.dispose();
-      _curvedAnimation = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
-    }
-    final curved = _curvedAnimation!;
-
-    return Stack(
-      children: [
-        Positioned(
-          top: top,
-          right: right,
-          child: FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, -0.06),
-                  end: Offset.zero,
-                ).animate(curved),
-                child: ScaleTransition(
-                  alignment: Alignment.topRight,
-                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-                  child: Material(
-                    elevation: dark ? 10 : 8,
-                    shadowColor: Colors.black.withValues(
-                      alpha: dark ? 0.55 : 0.16,
-                    ),
-                    color: dark ? colors.surfaceContainer : colors.surface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(
-                        color: colors.outlineVariant.withValues(
-                          alpha: dark ? 0.65 : 0.9,
-                        ),
-                      ),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minWidth: maxMenuWidth,
-                        maxWidth: maxMenuWidth,
-                        maxHeight: maxHeight,
-                      ),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(6),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final r in Ranking.values)
-                              _SortOptionTile(
-                                label: r.label,
-                                selected: r == selected,
-                                onTap: () => Navigator.of(context).pop(r),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _SortOptionTile extends StatelessWidget {
-  const _SortOptionTile({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: selected
-          ? colors.primaryContainer.withValues(alpha: 0.85)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(11),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected
-                        ? colors.onPrimaryContainer
-                        : colors.onSurface,
-                  ),
-                ),
-              ),
-              if (selected)
-                Icon(
-                  Icons.check_rounded,
-                  size: 17,
-                  color: colors.primary,
-                ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -414,10 +171,11 @@ class BrowseSearch extends StatelessWidget {
     required this.submit,
     required this.adjust,
     this.compact = false,
+    this.subscriptions = false,
   });
   final TextEditingController search;
   final VoidCallback submit, adjust;
-  final bool compact;
+  final bool compact, subscriptions;
   @override
   Widget build(BuildContext context) {
     final side = compact ? 34.0 : 40.0;
@@ -439,7 +197,7 @@ class BrowseSearch extends StatelessWidget {
                   horizontal: 10,
                   vertical: compact ? 5 : 7,
                 ),
-                hintText: '搜索创意工坊',
+                hintText: subscriptions ? '搜索我的订阅' : '搜索创意工坊',
                 hintStyle: TextStyle(
                   fontSize: font,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

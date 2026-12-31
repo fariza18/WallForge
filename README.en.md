@@ -4,7 +4,7 @@
 
 # WallForge (轻幕)
 
-**Android Wallpaper Engine Workshop Client & Unified Live Wallpaper Engine**
+**Unofficial Android Wallpaper Engine Workshop Client & Unified Live Wallpaper Engine**
 
 [![Release](https://img.shields.io/github/v/release/feiniaonn/WallForge?style=flat-square&color=84cc16)](https://github.com/feiniaonn/WallForge/releases)
 [![Platform](https://img.shields.io/badge/Android-9.0%2B%20(ARM64)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/feiniaonn/WallForge/releases)
@@ -23,24 +23,51 @@
 >
 > **UI Language Note**: The app UI is currently available in **Simplified Chinese only**.
 
+## Terms of Use & Feedback
+
+WallForge started as a personal project. It does not support application wallpapers or run Windows executables (.exe). Videos are decoded for playback, and scenes are converted on-device for the official app. Malformed files can pose risks in either case.
+
+Web wallpapers can run JavaScript and carry additional risks. WallForge uses a restricted WebView with direct file access, cookies and persistent web storage disabled. Network access is off by default. Enabling it allows the wallpaper to communicate with external servers. Enable it only for works you trust. These measures cannot guarantee the safety of third-party content.
+
+Project principles:
+
+1. Serve legitimate Wallpaper Engine owners and respect Steam access restrictions.
+2. Keep the project free, open source and noncommercial.
+3. Do not run a wallpaper repository.
+4. Do not provide features for redistributing wallpapers.
+5. Respect restrictions expressly set by creators.
+6. Provide a copyright contact and respond promptly to reasonable complaints.
+
+Workshop works belong to their respective rights holders. Downloads, resumes and all subscription operations require Steam to confirm that the current account owns Wallpaper Engine. Public browsing and use of local works remain available without verification. Downloads do not change your Steam subscriptions.
+
+Steam ownership does not grant a creator's permission for mobile use. WallForge offers a mobile compatibility filter but does not verify mobile permission for each work. Prefer subscribed works marked as mobile compatible. Respect the creator's restrictions before downloading, converting or using a work. Use works for personal purposes only; do not repost, redistribute or use them commercially without permission.
+
+WallForge authenticates directly with Steam, without a developer-operated intermediary. Passwords and verification codes are not saved. Persistent login credentials are encrypted on the device. Update checks contact GitHub; item details and covers are retrieved from Steam.
+
+For copyright, privacy or private feedback, email [2532477028@qq.com](mailto:2532477028@qq.com). Include the work link and a description of any rights concern so the developer can investigate and respond. For public feedback use [GitHub Issues](https://github.com/feiniaonn/WallForge/issues). In-app feedback: Settings → 关于 → 意见反馈. On first use, when upgrading from a version without the notice, or after a notice revision, check the box to agree to the notice and acknowledge the risks, then tap 进入轻幕. Revisit it under Settings → 关于 → 使用声明.
+
 ## Features
 
 - **Workshop Browsing & Filtering**: Choose infinite scrolling or pages. Search and filter by type, age rating, resolution, genre, and mobile compatibility. Choose 2–4 columns in portrait or 2–6 in landscape.
-- **Steam Login & Downloads**: Sign in with a password or QR code. Pause and resume individual downloads or the whole queue. Downloads include ownership checks and file verification.
-- **Local Library**: Swipe between categories. The active video or web wallpaper appears first in its category with a green check mark.
+- **Steam Login & Downloads**: Sign in with a password or QR code. Switch from mobile confirmation to a code when Steam offers both. Start batch downloads and pause or resume individual items or the whole queue. Downloads include ownership checks and file verification.
+- **Subscriptions**: Browse your Steam subscriptions and confirm subscribe or unsubscribe actions in the item details. Unsubscribing does not delete local files.
+- **Home and lock screens**: On Android 14 and newer devices that support separate live wallpapers, you can set a different video or web wallpaper for each screen.
+- **Local Library**: Swipe between categories. Active video and web wallpapers appear first in their categories with a green check mark.
 - **Video Live Wallpapers**: Built-in fullscreen player with decoder switching and brightness/volume/seek swipe gestures, plus an immersive frameless preview (tap rotate for 90° clockwise cycling, drag rotate for joystick 4-way orientation, drag-to-crop framing) applied through a single unified live wallpaper service.
 - **Web Live Wallpapers**: Runs inside an isolated WebView with file access, cookies, and persistent DOM storage disabled; defaults to `30 fps` / `75%` scale with system power-save mode linkage, offline by default with per-item opt-in HTTPS 443 network policy (trusted domains or unrestricted HTTPS), per-item mute (HTML media + Web Audio routing), gyroscope parallax with adjustable sensitivity, simulated audio spectrum data (no microphone permission; not real-time system audio capture), media-session bridge (requires user-granted Android Notification Access), and localized user properties.
-- **Scene Wallpapers**: Convert standard `scene.pkg` items to `.mpkg` on your phone and send them directly to the official Wallpaper Engine Android app for import. You can also export or share the file.
+- **Tap Interaction**: Opt in per web wallpaper. Switch between framing and interaction in preview. Home screen taps require launcher and wallpaper support. Lock screen taps are ignored.
+- **Scene Wallpapers**: Convert standard `scene.pkg` items to `.mpkg` on your phone and send them directly to the official Wallpaper Engine Android app for import. You can also export a personal copy.
 - **Privacy & Security**: Steam passwords and auth codes are never stored; account name and refresh token are encrypted with Android Keystore AES-GCM with system backup disabled. Public builds ship with no-op privacy stubs and export sanitized logs only.
 
 ## Download & Install
 
-1. Download the ARM64 APK (`WallForge-v0.1.2-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
+1. Download the ARM64 APK (`WallForge-v0.1.3-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
 2. Requires **Android 9.0 (API 28)+** on **ARM64 (`arm64-v8a`)**.
 3. Sign in with a Steam account that owns *Wallpaper Engine*. Apply video or web wallpapers using the **轻幕壁纸** system entry. For scenes, tap **导入到 Wallpaper Engine**. If your version of the official app does not support direct import, export the `.mpkg` and import it manually.
 
 ## FAQ & Known Limitations
 
+- **Why are downloads or subscriptions unavailable?** Steam must verify online that your current account owns Wallpaper Engine. Tap your avatar to refresh your profile if ownership is unknown. Public browsing and local works remain available.
 - **Why is media integration not updating in Web wallpapers?** Grant Android Notification Access permission to WallForge in system settings.
 - **Is the Web audio spectrum real-time?** No. It provides lightweight simulated spectrum arrays without requesting microphone access or capturing system audio.
 - **Can WallForge render Scene wallpapers directly?** Not currently; Scene items are converted to `.mpkg` on-device and handed off to the official Wallpaper Engine Android app.
@@ -66,7 +93,7 @@ Build notes:
 ## Project Layout
 
 ```text
-├── LICENSES/                              # Full GNU LGPL-2.1, LGPL-3.0, and GPL-3.0 license texts
+├── LICENSES/                              # Android dependency and native multimedia licenses and notices
 ├── lib/                                   # Flutter UI, Workshop cache, local library, video player & wallpaper sheets
 └── android/app/src/
     ├── main/kotlin/com/wallforge/         # Steam auth & downloads, unified wallpaper service, Video GL, Scene converter & Web runtime

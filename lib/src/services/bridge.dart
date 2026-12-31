@@ -11,6 +11,10 @@ const channel = MethodChannel('com.wallforge/app.v1');
 final snapshot = ValueNotifier<Map>(const {});
 final libraryRevision = ValueNotifier<int>(0);
 final wallpaperRevision = ValueNotifier<int>(0);
+
+Future<List<Map>> library() async =>
+    (await channel.invokeListMethod<Map>('library'))!;
+
 bool _mediaKitInitialized = false;
 
 void ensureMediaKitInitialized() {
@@ -19,15 +23,38 @@ void ensureMediaKitInitialized() {
   _mediaKitInitialized = true;
 }
 
-bool wallpaperEngineNotOwned(Map state) =>
-    (state['profile'] as Map?)?['ownership'] == 'notOwned';
+String? ownershipBlock(Map state) {
+  if (state['auth'] != 'ready') return '请先连接 Steam 并通过正版验证';
+  if (state['profileLoading'] == true) return '正在验证正版，暂时无法下载和订阅';
+  return switch ((state['profile'] as Map?)?['ownership']) {
+    'owned' => null,
+    'notOwned' => '当前账号未拥有 Wallpaper Engine，禁止下载和订阅',
+    _ => '正版验证未通过，禁止下载和订阅，请刷新账号资料',
+  };
+}
+
+bool blockUnverified(BuildContext context) {
+  final reason = ownershipBlock(snapshot.value);
+  if (reason == null) return false;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(reason)));
+  return true;
+}
 
 typedef ActiveWallpaper = ({String type, String id, String? path});
 
-Future<ActiveWallpaper?> getActiveWallpaper() async {
-  final item = await channel.invokeMapMethod<String, String>('activeWallpaper');
-  if (item == null) return null;
-  return (type: item['type']!, id: item['id']!, path: item['path']);
+Future<List<ActiveWallpaper>?> getActiveWallpapers() async {
+  final items = await channel.invokeListMethod<Map>('activeWallpaper');
+  if (items == null) return null;
+  return [
+    for (final item in items)
+      (
+        type: item['type'] as String,
+        id: item['id'] as String,
+        path: item['path'] as String?,
+      ),
+  ];
 }
 
 enum VideoWallpaperScaling {
@@ -53,6 +80,7 @@ class VideoWallpaperState {
     this.rotation = 0,
     this.active = false,
     this.activeType = '',
+    this.screens = 0,
   });
 
   final String id;
@@ -64,6 +92,7 @@ class VideoWallpaperState {
   final int rotation;
   final bool active;
   final String activeType;
+  final int screens;
 
   factory VideoWallpaperState.fromMap(Map<Object?, Object?> values) =>
       VideoWallpaperState(
@@ -76,12 +105,14 @@ class VideoWallpaperState {
         rotation: _rotation(values['rotation']),
         active: values['active'] as bool? ?? false,
         activeType: values['activeType'] as String? ?? '',
+        screens: values['screens'] as int? ?? 0,
       );
 }
 
-Future<VideoWallpaperState> getVideoWallpaper() async {
+Future<VideoWallpaperState> getVideoWallpaper(String path) async {
   final values = await channel.invokeMapMethod<String, Object?>(
     'wallpaperVideoGet',
+    {'path': path},
   );
   return VideoWallpaperState.fromMap(values ?? const {});
 }
@@ -115,13 +146,14 @@ Future<bool> setVideoWallpaper({
 }
 
 Future<void> updateVideoWallpaper({
+  required String path,
   VideoWallpaperScaling? scaling,
   bool? muted,
   double? cropX,
   double? cropY,
   int? rotation,
 }) {
-  final arguments = <String, Object?>{};
+  final arguments = <String, Object?>{'path': path};
   final mode = scaling?.wireName;
   if (mode != null) arguments['scaling'] = mode;
   if (muted != null) arguments['muted'] = muted;
@@ -147,9 +179,6 @@ Future<Map<Object?, Object?>> exportSceneWallpaper(String id) async =>
       'id': id,
     }) ??
     const {};
-
-Future<void> shareSceneWallpaper(String id) =>
-    channel.invokeMethod<void>('sceneWallpaperShare', {'id': id});
 
 Future<void> openSceneWallpaperEngine({String? id}) =>
     channel.invokeMethod<void>('sceneWallpaperOpenWe', {'id': ?id});
@@ -231,11 +260,13 @@ class _SteamProfile extends StatelessWidget {
     final profile = state['profile'] as Map?;
     final name = profile?['nickname'] as String? ?? '';
     final loading = state['profileLoading'] == true;
-    final status = switch (profile?['ownership']) {
-      'owned' => '已拥有',
-      'notOwned' => '未拥有',
-      _ => loading ? '查询中…' : '暂时无法确认',
-    };
+    final status = loading
+        ? '查询中…'
+        : switch (profile?['ownership']) {
+            'owned' => '已拥有',
+            'notOwned' => '未拥有',
+            _ => '暂时无法确认',
+          };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -287,9 +318,9 @@ class _SteamProfile extends StatelessWidget {
             ),
           ],
         ),
-        if (profile?['ownership'] == 'notOwned')
+        if (ownershipBlock(state) case final String reason when !loading)
           Text(
-            '未拥有 Wallpaper Engine：壁纸引擎，无法下载创意工坊作品。',
+            reason,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.error,
             ),
@@ -306,14 +337,11 @@ class AccountPanel extends StatefulWidget {
 }
 
 class _AccountPanelState extends State<AccountPanel> {
-  final name = TextEditingController(),
-      password = TextEditingController(),
-      code = TextEditingController();
+  final name = TextEditingController(), password = TextEditingController();
   @override
   void dispose() {
     name.dispose();
     password.dispose();
-    code.dispose();
     super.dispose();
   }
 
@@ -354,8 +382,6 @@ class _AccountPanelState extends State<AccountPanel> {
               ),
               if ((s['hint'] ?? '').isNotEmpty) Text(s['hint']),
               if (state == 'ready') _SteamProfile(s),
-              if (state != 'ready' && wallpaperEngineNotOwned(s))
-                const Text('未拥有 Wallpaper Engine：壁纸引擎，无法下载创意工坊作品。'),
               if (state == 'retry') ...[
                 FilledButton.icon(
                   onPressed: () => command(context, 'reconnect'),
@@ -402,22 +428,21 @@ class _AccountPanelState extends State<AccountPanel> {
                       backgroundColor: Colors.white,
                     ),
                   ),
-                if (state == 'code') ...[
-                  TextField(
-                    controller: code,
-                    autofocus: true,
-                    decoration: const InputDecoration(labelText: 'Steam 令牌验证码'),
-                  ),
-                  FilledButton(
-                    onPressed: () {
-                      command(context, 'guard', {'code': code.text.trim()});
-                      code.clear();
-                    },
-                    child: const Text('提交验证码'),
-                  ),
-                ],
                 if (state == 'connecting' || state == 'confirm')
                   const LinearProgressIndicator(),
+                if (state == 'code' ||
+                    (state == 'confirm' &&
+                        (s['guardKind'] == 'device' ||
+                            s['guardKind'] == 'email')))
+                  _GuardEntry(
+                    key: ValueKey((
+                      s['sessionRevision'],
+                      state,
+                      s['guardKind'],
+                    )),
+                    optional: state == 'confirm',
+                    email: s['guardKind'] == 'email',
+                  ),
                 if (state == 'ready')
                   FilledButton(
                     onPressed: () => Navigator.pop(context),
@@ -437,4 +462,83 @@ class _AccountPanelState extends State<AccountPanel> {
       );
     },
   );
+}
+
+class _GuardEntry extends StatefulWidget {
+  const _GuardEntry({super.key, required this.optional, required this.email});
+  final bool optional;
+  final bool email;
+
+  @override
+  State<_GuardEntry> createState() => _GuardEntryState();
+}
+
+class _GuardEntryState extends State<_GuardEntry> {
+  final code = TextEditingController();
+  late bool expanded = !widget.optional;
+  bool submitting = false;
+
+  @override
+  void dispose() {
+    code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (submitting || code.text.length != 5) return;
+    setState(() => submitting = true);
+    final value = code.text.toUpperCase();
+    code.clear();
+    await command(context, 'guard', {'code': value});
+    if (mounted) setState(() => submitting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!expanded) {
+      return TextButton(
+        onPressed: () => setState(() => expanded = true),
+        child: const Text('改用验证码'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        TextField(
+          controller: code,
+          enabled: !submitting,
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          textCapitalization: TextCapitalization.characters,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp('[a-zA-Z0-9]')),
+            LengthLimitingTextInputFormatter(5),
+          ],
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            labelText: widget.email ? 'Steam 邮箱验证码' : 'Steam 令牌验证码',
+            hintText: '输入 5 位验证码',
+          ),
+        ),
+        ValueListenableBuilder(
+          valueListenable: code,
+          builder: (_, value, _) => FilledButton(
+            onPressed: !submitting && value.text.length == 5 ? _submit : null,
+            child: Text(submitting ? '正在验证…' : '提交验证码'),
+          ),
+        ),
+        if (widget.optional && !submitting)
+          TextButton(
+            onPressed: () {
+              code.clear();
+              setState(() => expanded = false);
+            },
+            child: const Text('返回手机确认'),
+          ),
+      ],
+    );
+  }
 }

@@ -58,14 +58,16 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
     with WidgetsBindingObserver {
   final GlobalKey<VideoWallpaperLivePreviewState> previewKey =
       GlobalKey<VideoWallpaperLivePreviewState>();
-  Future<VideoWallpaperState> state = getVideoWallpaper();
+  String get path => widget.movie['path'] as String;
+  late Future<VideoWallpaperState> state = getVideoWallpaper(path);
   VideoWallpaperScaling? scaling;
   bool? muted;
   double? cropX;
   double? cropY;
   Size? detectedVideoSize;
-  bool saving = false;
+  bool updatingDisplay = false;
   bool previewing = false;
+  bool get busy => updatingDisplay || previewing;
   String? errorMessage;
   String? successMessage;
   Timer? cropSave;
@@ -85,6 +87,38 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
   VideoWallpaperScaling mode(VideoWallpaperState current) =>
       scaling ?? current.scaling;
 
+  Future<void> changeDisplay(
+    VideoWallpaperState current, {
+    VideoWallpaperScaling? nextMode,
+    bool? nextMuted,
+  }) async {
+    if (busy) return;
+    final active =
+        current.active && current.activeType == 'video' && sameVideo(current);
+    final previousMode = scaling;
+    final previousMuted = muted;
+    setState(() {
+      successMessage = null;
+      errorMessage = null;
+      scaling = nextMode ?? scaling;
+      muted = nextMuted ?? muted;
+      updatingDisplay = active;
+    });
+    if (!active) return;
+    try {
+      await updateVideoWallpaper(path: path, scaling: nextMode, muted: nextMuted);
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        scaling = previousMode;
+        muted = previousMuted;
+        errorMessage = error.message ?? '保存壁纸设置失败';
+      });
+    } finally {
+      if (mounted) setState(() => updatingDisplay = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -99,7 +133,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
   void refreshState() {
     if (mounted) {
       setState(() {
-        state = getVideoWallpaper();
+        state = getVideoWallpaper(path);
       });
     }
   }
@@ -119,6 +153,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
     double value, {
     required bool horizontal,
   }) {
+    if (busy) return;
     setState(() {
       successMessage = null;
       if (horizontal) {
@@ -150,9 +185,12 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
     final revision = cropRevision;
     final nextX = cropX;
     final nextY = cropY;
+    final target = path;
     pendingCrop = pendingCrop
         .catchError((_) {})
-        .then((_) => updateVideoWallpaper(cropX: nextX, cropY: nextY));
+        .then(
+          (_) => updateVideoWallpaper(path: target, cropX: nextX, cropY: nextY),
+        );
     return pendingCrop.then((_) {
       if (revision == cropRevision) cropDirty = false;
     });
@@ -195,7 +233,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
   }
 
   Future<void> openPreviewSettings(VideoWallpaperState current) async {
-    if (saving || previewing) return;
+    if (busy) return;
     cropSave?.cancel();
     setState(() => previewing = true);
     var failureMessage = '保存裁剪位置失败';
@@ -226,7 +264,6 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
       final sameActiveVideo =
           current.active && current.activeType == 'video' && sameVideo(current);
       setState(() {
-        saving = true;
         errorMessage = null;
         successMessage = null;
       });
@@ -244,14 +281,14 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
       if (!applied) {
         if (mounted) {
           setState(() {
-            state = getVideoWallpaper();
+            state = getVideoWallpaper(path);
             successMessage = null;
           });
         }
         return;
       }
       if (mounted) {
-        final refreshed = await getVideoWallpaper();
+        final refreshed = await getVideoWallpaper(path);
         if (!mounted) return;
         setState(() {
           state = Future.value(refreshed);
@@ -271,12 +308,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
         });
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          previewing = false;
-          saving = false;
-        });
-      }
+      if (mounted) setState(() => previewing = false);
     }
   }
 
@@ -331,12 +363,9 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
                   ],
                   selected: {previewMode},
                   showSelectedIcon: false,
-                  onSelectionChanged: saving
+                  onSelectionChanged: busy
                       ? null
-                      : (value) => setState(() {
-                          successMessage = null;
-                          scaling = value.single;
-                        }),
+                      : (value) => changeDisplay(current, nextMode: value.single),
                 ),
               ),
               if (axis != WallpaperCropAxis.none)
@@ -367,7 +396,7 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
                             value: axis == WallpaperCropAxis.horizontal
                                 ? x(current)
                                 : y(current),
-                            onChanged: saving
+                            onChanged: busy
                                 ? null
                                 : (value) => changeCrop(
                                     current,
@@ -386,12 +415,9 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
                 control: Switch.adaptive(
                   value: muted ?? current.muted,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  onChanged: saving
+                  onChanged: busy
                       ? null
-                      : (value) => setState(() {
-                          successMessage = null;
-                          muted = value;
-                        }),
+                      : (value) => changeDisplay(current, nextMuted: value),
                 ),
               ),
             ],
@@ -399,10 +425,12 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
       ];
       return WallpaperSheetLayout(
         item: widget.movie,
+        busy: busy,
         type: '视频',
         icon: Icons.play_circle_outline_rounded,
         active: current?.active == true,
         activeType: current?.activeType ?? '',
+        screens: current?.screens ?? 0,
         currentActive:
             current != null &&
             current.active &&
@@ -421,13 +449,13 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
                   cropY: y(current),
                   crop: previewMode == VideoWallpaperScaling.crop,
                   sourceSize: previewSource,
-                  enabled: !previewing && !saving,
+                  enabled: !previewing && ModalRoute.isCurrentOf(context) != false,
                   onVideoSize: (size) {
                     if (detectedVideoSize != size) {
                       setState(() => detectedVideoSize = size);
                     }
                   },
-                  onCropDrag: previewSource == null
+                  onCropDrag: busy || previewSource == null
                       ? null
                       : (delta, size) {
                           final actualAxis = wallpaperCropAxis(
@@ -446,8 +474,10 @@ class _VideoWallpaperSheetState extends State<_VideoWallpaperSheet>
                 ),
               ),
         actions: WallpaperActionRow(
-          busy: saving || previewing || current == null,
-          onOpen: current == null ? null : () => openPreviewSettings(current),
+          busy: previewing || current == null,
+          onOpen: current == null || updatingDisplay
+              ? null
+              : () => openPreviewSettings(current),
         ),
         settings: settings,
       );

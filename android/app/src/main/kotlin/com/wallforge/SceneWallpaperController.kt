@@ -2,7 +2,6 @@ package com.wallforge
 
 import android.app.Activity
 import android.content.ContentValues
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -13,6 +12,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.InputStream
 import java.text.Normalizer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -21,6 +21,8 @@ internal class SceneWallpaperController(
     private val activity: Activity,
 ) {
     private val library = SceneLibrary(app)
+    private var savePicker: CompletableDeferred<Uri?>? = null
+    private var exporting = false
 
     fun info(id: String): Map<String, Any> {
         val row = library.entry(id)
@@ -29,17 +31,74 @@ internal class SceneWallpaperController(
         return mapOf(
             "installedWe" to (canImport || manager.getLaunchIntentForPackage(WE_PACKAGE) != null),
             "canImport" to canImport,
+            "chooseDestination" to (Build.VERSION.SDK_INT < 29),
             "size" to row.getValue("size"),
             "path" to row.getValue("path"),
         )
     }
 
-    fun export(id: String): Map<String, Any> {
-        val row = library.entry(id)
-        if (Build.VERSION.SDK_INT < 29) {
-            return mapOf("shareRequired" to true, "displayPath" to "", "uri" to "")
+    suspend fun export(id: String): Map<String, Any> {
+        if (exporting) throw UserFailure("请等待上一次导出完成")
+        exporting = true
+        try {
+            val row = withContext(Dispatchers.IO) { library.entry(id) }
+            val name = safeName(row["title"] as? String ?: "场景") + " [$id].mpkg"
+            val path = row.getValue("path") as String
+            if (Build.VERSION.SDK_INT >= 29) {
+                return withContext(Dispatchers.IO) { exportToDownloads(path, uniqueName(name)) }
+            }
+            val uri = chooseDestination(name) ?: return emptyMap()
+            withContext(Dispatchers.IO) { copyPackage(path, uri) }
+            AppLog.write(Diagnostic(Event.SCENE_EXPORT))
+            return mapOf("displayPath" to "已保存到所选位置")
+        } finally {
+            exporting = false
         }
-        val displayName = uniqueName(safeName(row["title"] as? String ?: "场景") + " [$id].mpkg")
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun chooseDestination(name: String): Uri? {
+        if (activity.isFinishing || activity.isDestroyed) return null
+        val picker = CompletableDeferred<Uri?>()
+        savePicker = picker
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = MIME_TYPE
+                putExtra(Intent.EXTRA_TITLE, name)
+            }
+            activity.startActivityForResult(intent, SAVE_REQUEST)
+            return picker.await()
+        } catch (_: android.content.ActivityNotFoundException) {
+            throw UserFailure("未找到可保存文件的系统应用")
+        } finally {
+            savePicker = null
+        }
+    }
+
+    fun finishPicker(uri: Uri?) {
+        savePicker?.complete(uri?.takeIf { it.scheme == "content" })
+    }
+
+    private fun copyPackage(path: String, uri: Uri) {
+        try {
+            if (Build.VERSION.SDK_INT < 29) {
+                // The picker can return an existing file, including the source under a different URI.
+                val empty = app.contentResolver.openInputStream(uri)?.use { it.read() == -1 }
+                if (empty != true) throw UserFailure("请选择新文件，不能覆盖已有文件")
+            }
+            openPackage(path).buffered().use { input ->
+                val written = app.contentResolver.openOutputStream(uri, "wt")?.use { output -> input.copyTo(output) }
+                if (written == null || written == 0L) throw UserFailure("无法写入场景文件")
+            }
+        } catch (error: UserFailure) {
+            throw error
+        } catch (_: Exception) {
+            throw UserFailure("保存场景包失败，请检查存储空间和文件权限")
+        }
+    }
+
+    private fun exportToDownloads(path: String, displayName: String): Map<String, Any> {
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/WallForge/"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -50,13 +109,10 @@ internal class SceneWallpaperController(
         val uri = app.contentResolver.insert(DOWNLOADS_URI, values)
             ?: throw UserFailure("无法创建下载目录中的场景文件")
         try {
-            app.contentResolver.openOutputStream(uri, "w")?.use { output ->
-                openPackage(row.getValue("path") as String).buffered().use { input -> input.copyTo(output) }
-            } ?: throw UserFailure("无法写入场景文件")
+            copyPackage(path, uri)
             app.contentResolver.publishDownload(uri)
             AppLog.write(Diagnostic(Event.SCENE_EXPORT))
             return mapOf(
-                "shareRequired" to false,
                 "displayPath" to "Downloads/WallForge/$displayName",
                 "uri" to uri.toString(),
             )
@@ -76,18 +132,6 @@ internal class SceneWallpaperController(
         setPackage(WE_PACKAGE)
         setDataAndType(uri, MIME_TYPE)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-
-    suspend fun share(id: String) {
-        val uri = withContext(Dispatchers.IO) { packageUri(library.entry(id)) }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = MIME_TYPE
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newUri(app.contentResolver, "场景包", uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        activity.startActivity(Intent.createChooser(send, "分享场景包"))
-        AppLog.write(Diagnostic(Event.SCENE_SHARE))
     }
 
     private fun openPackage(path: String): InputStream =
@@ -138,9 +182,10 @@ internal class SceneWallpaperController(
         return normalized.ifBlank { "场景" }
     }
 
-    private companion object {
-        const val WE_PACKAGE = "io.wallpaperengine.weclient"
-        const val MIME_TYPE = "application/octet-stream"
-        val DOWNLOADS_URI = Uri.parse("content://media/external/downloads")
+    companion object {
+        const val SAVE_REQUEST = 4321
+        private const val WE_PACKAGE = "io.wallpaperengine.weclient"
+        private const val MIME_TYPE = "application/octet-stream"
+        private val DOWNLOADS_URI = Uri.parse("content://media/external/downloads")
     }
 }

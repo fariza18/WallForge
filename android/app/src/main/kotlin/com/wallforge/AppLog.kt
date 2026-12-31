@@ -2,6 +2,7 @@ package com.wallforge
 
 import android.content.Context
 import android.util.Log
+import `in`.dragonbra.javasteam.enums.EResult
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -235,8 +236,8 @@ internal object AppLog {
         }
     }
 
-    fun operation(method: String, started: Long, result: Any? = null, error: Exception? = null) {
-        val event = when (method) {
+    fun operation(call: MethodCall, started: Long, result: Any? = null, error: Exception? = null) {
+        val event = when (call.method) {
             "library" -> Event.LIBRARY
             "downloadCover", "saveVideoCover" -> if (error != null) Event.SAVE_COVER else return
             "downloadFolderGet" -> if (error != null || result == null) Event.FOLDER else return
@@ -250,6 +251,10 @@ internal object AppLog {
             "appearanceGet" -> Event.LOAD_THEME
             "layoutGet" -> Event.LOAD_LAYOUT
             "workshopQuery" -> Event.STEAM_QUERY
+            "workshopSubscriptions" -> Event.SUBSCRIPTIONS
+            "workshopSubscription" -> Event.SUBSCRIPTION_STATUS
+            "setWorkshopSubscription" -> if ((call.arguments as? Map<*, *>)?.get("subscribed") == false)
+                Event.UNSUBSCRIBE else Event.SUBSCRIBE
             "logout" -> Event.LOGOUT
             "cancelLogin" -> Event.CANCEL_LOGIN
             "playExternal" -> Event.EXTERNAL
@@ -257,7 +262,12 @@ internal object AppLog {
             "download", "pauseDownload", "cancel" -> if (error != null) Event.ENQUEUE else return
             else -> return
         }
-        write(Diagnostic(event, error?.let { Fault.of(it) }, ms = elapsedMs(started)))
+        val steamResult = when (event) {
+            Event.SUBSCRIPTIONS, Event.SUBSCRIPTION_STATUS, Event.SUBSCRIBE, Event.UNSUBSCRIBE ->
+                if (error == null) EResult.OK else (error as? UserFailure)?.steamResult
+            else -> null
+        }
+        write(Diagnostic(event, error?.let(Fault::of), ms = elapsedMs(started), steamResult = steamResult))
     }
 }
 

@@ -25,6 +25,7 @@ internal class WebGyroParallax(context: Context, private val onValue: (Double, D
     private val screenMatrix = FloatArray(9)
     private var reference: FloatArray? = null
     private var enabled = false
+    private var samplePeriodUs = 50_000
     private var destroyed = false
     private var contentRotation = 0
     private var sensitivity = 1.0
@@ -36,15 +37,16 @@ internal class WebGyroParallax(context: Context, private val onValue: (Double, D
     private var publishedX = 0.0
     private var publishedY = 0.0
 
-    fun setEnabled(value: Boolean) {
-        if (destroyed || enabled == value) return
+    fun setEnabled(value: Boolean, powerSave: Boolean = false) {
+        val period = if (powerSave) 100_000 else 50_000
+        if (destroyed || enabled == value && (!value || samplePeriodUs == period)) return
+        if (enabled) sensors?.unregisterListener(this)
+        samplePeriodUs = period
         enabled = value
         reset()
         if (value && sensor != null) {
-            enabled = runCatching { sensors?.registerListener(this, sensor, 50_000, handler) == true }
+            enabled = runCatching { sensors?.registerListener(this, sensor, period, handler) == true }
                 .getOrDefault(false)
-        } else {
-            sensors?.unregisterListener(this)
         }
     }
 
@@ -97,7 +99,7 @@ internal class WebGyroParallax(context: Context, private val onValue: (Double, D
         lastSample = event.timestamp
         filteredX += (x - filteredX) * weight
         filteredY += (y - filteredY) * weight
-        if (event.timestamp - lastPublish < 50_000_000L) return
+        if (event.timestamp - lastPublish < samplePeriodUs * 1000L) return
         if (abs(filteredX - publishedX) < .002 && abs(filteredY - publishedY) < .002) return
         lastPublish = event.timestamp
         publishedX = filteredX

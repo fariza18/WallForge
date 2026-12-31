@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'layout_settings.dart';
 import 'movie_gestures.dart';
 import 'movie_options.dart';
+import 'movie_transport.dart';
 
 enum PlaybackMode {
   standard('自动', '自动解码'),
@@ -137,6 +138,7 @@ class MovieControls extends StatefulWidget {
     required this.player,
     required this.header,
     required this.onExternal,
+    required this.onPlaylist,
     required this.onExit,
     required this.exitReady,
   });
@@ -144,6 +146,7 @@ class MovieControls extends StatefulWidget {
   final Player player;
   final MovieHeader header;
   final VoidCallback onExternal;
+  final VoidCallback onPlaylist;
   final VoidCallback onExit;
   final bool exitReady;
 
@@ -411,7 +414,9 @@ class _MovieControlsState extends State<MovieControls>
   );
 
   Widget transport(bool show) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 14),
+    padding: EdgeInsets.symmetric(
+      horizontal: MediaQuery.sizeOf(context).width < 370 ? 2 : 14,
+    ),
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -430,91 +435,11 @@ class _MovieControlsState extends State<MovieControls>
             },
           ),
         ),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              SizedBox.square(
-                dimension: 48,
-                child: IconButton(
-                  tooltip: '用其他播放器打开',
-                  color: Colors.white,
-                  onPressed: widget.onExternal,
-                  icon: const Icon(Icons.open_in_new_rounded, size: 22),
-                ),
-              ),
-              jumpButton(-10),
-              IconButton.filled(
-                tooltip: player.state.playing ? '暂停' : '播放',
-                onPressed: player.playOrPause,
-                iconSize: 32,
-                padding: const EdgeInsets.all(10),
-                icon: Icon(
-                  player.state.playing
-                      ? Icons.pause_rounded
-                      : Icons.play_arrow_rounded,
-                ),
-              ),
-              jumpButton(15),
-              StreamBuilder<double>(
-                stream: player.stream.rate,
-                initialData: player.state.rate,
-                builder: (context, snapshot) => MovieOptions<double>(
-                  tooltip: '播放速度',
-                  value: snapshot.requireData,
-                  onSelected: player.setRate,
-                  options: {
-                    for (final rate in const [1.0, 1.5, 2.0, 3.0])
-                      rate: rateLabel(rate),
-                  },
-                  child: SizedBox.square(
-                    dimension: 48,
-                    child: Center(
-                      child: FittedBox(
-                        child: Text(
-                          rateLabel(snapshot.requireData),
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: snapshot.data == 1
-                                ? Colors.white
-                                : Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-
-  String rateLabel(double rate) =>
-      '${rate.toStringAsFixed(rate == 1.5 ? 1 : 0)}×';
-
-  Widget jumpButton(int seconds) => IconButton(
-    tooltip: seconds < 0 ? '回退 ${-seconds} 秒' : '前进 $seconds 秒',
-    color: Colors.white,
-    onPressed: () => skip(seconds),
-    icon: Stack(
-      alignment: Alignment.center,
-      children: [
-        Transform.flip(
-          flipX: seconds > 0,
-          child: const Icon(Icons.replay_rounded, size: 32),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text(
-            '${seconds.abs()}',
-            textScaler: TextScaler.noScaling,
-            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
-          ),
+        MovieTransport(
+          player: player,
+          onExternal: widget.onExternal,
+          onPlaylist: widget.onPlaylist,
+          skip: skip,
         ),
       ],
     ),

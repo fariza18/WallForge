@@ -45,9 +45,17 @@ object RuntimeState {
     private var restoringDownloads: Job? = null
     private val cleanup = mutableMapOf<String, Job>()
     val busy get() = queue.current != null
-    internal val wallpaperEngineOwnership: String?
-        get() = (state["profile"] as? Map<*, *>)?.get("ownership") as? String
-    fun emit() = sink?.success(state + queue.snapshot())
+    private val wallpaperEngineOwnership: String?
+        get() = if (state["auth"] == "ready" && state["profileLoading"] != true)
+            (state["profile"] as? Map<*, *>)?.get("ownership") as? String else null
+
+    internal fun verifiedSession(): SteamSession {
+        val online = session?.takeIf { it.ready } ?: throw UserFailure("请先连接 Steam 并通过正版验证")
+        requireWallpaperEngineOwned(wallpaperEngineOwnership)
+        return online
+    }
+    val sessionRevision get() = generation
+    fun emit() = sink?.success(state + queue.snapshot() + ("sessionRevision" to generation))
     suspend fun awaitCleanup(id: String) { cleanup[id]?.join() }
     fun pause(id: String): Job? {
         val head = queue.current
@@ -163,7 +171,9 @@ object RuntimeState {
             "code" -> AppLog.record(Event.GUARD)
             "confirm" -> AppLog.record(Event.CONFIRM)
         }
-        state = state + mapOf("auth" to status, "hint" to hint, "qr" to qr, "remembered" to remembered)
+        val codeKind = if (status == "confirm" || status == "code") session?.guardKind else null
+        state = state + mapOf("auth" to status, "hint" to hint, "qr" to qr, "remembered" to remembered,
+            "guardKind" to codeKind.orEmpty())
         emit()
     }
     private fun clearProfile(context: Context) {
@@ -270,11 +280,15 @@ object RuntimeState {
                 "profile" to (display + profile.filterKeys { it == "ownership" }),
                 "profileLoading" to false,
             )
+            if (busy && wallpaperEngineOwnership != "owned") pauseAll()
             emit()
         }
     }
     private fun startGeneration(): Int {
         generation++
+        (state["profile"] as? Map<*, *>)?.let { profile ->
+            state = state + ("profile" to profile.filterKeys { it != "ownership" })
+        }
         retryExpiry?.cancel()
         retryExpiry = null
         confirmedLogin = null
@@ -334,32 +348,23 @@ object RuntimeState {
     }
     fun loginKeepAliveExpired(owner: Int) {
         if (owner != generation || loginJob?.isActive != true) return
-        generation++
-        retryExpiry?.cancel()
-        retryExpiry = null
-        confirmedLogin = null
-        stopSession()
+        startGeneration()
         AppLog.write(Diagnostic(Event.LOGIN_FAILED, Fault.TIMEOUT))
         auth("error", "Steam 身份验证超时，请重试")
     }
     suspend fun sessionForDownload(context: Context, stale: SteamSession? = null): SteamSession {
-        requireWallpaperEngineOwned(wallpaperEngineOwnership)
         fun online() = session?.takeIf { it.ready }
-        online()?.takeUnless { it === stale }?.let { return it }
-        if (state["remembered"] != true) throw UserFailure("请先登录 Steam")
-        if (state["auth"] != "connecting") login(context, null, null, true)
-        loginJob?.join()
-        online()?.let { return it }
-        throw UserFailure((state["hint"] as? String)?.ifBlank { null } ?: "Steam 暂未连接，请重试")
+        if (online() == null || online() === stale) {
+            if (state["remembered"] != true) throw UserFailure("请先登录 Steam")
+            if (state["auth"] != "connecting") login(context, null, null, true)
+            loginJob?.join()
+        }
+        if (online() == null) throw UserFailure((state["hint"] as? String)?.ifBlank { null } ?: "Steam 暂未连接，请重试")
+        profileJob?.join()
+        return verifiedSession()
     }
     fun login(context: Context, name: String?, password: String?, restore: Boolean = false) {
         if(name != null && (name.isBlank() || password.isNullOrEmpty())) throw UserFailure("请填写账号和密码")
-        if (!restore) {
-            val profile = state["profile"] as? Map<*, *>
-            if (profile?.containsKey("ownership") == true) {
-                state = state + ("profile" to profile.filterKeys { it != "ownership" })
-            }
-        }
         val retry = if (restore) confirmedLogin else null
         val current = startGeneration()
         val remembering = restore && retry == null && context.noBackupFilesDir.resolve("login.bin").exists()
@@ -383,7 +388,6 @@ object RuntimeState {
             val store = LoginStore(context)
             var confirmed: Pair<String, String>? = null
             var canRestore = remembering
-            var savedLoaded = !restore || retry != null
             try {
                 val endpoints = context.getSharedPreferences("steam_endpoints", Context.MODE_PRIVATE)
                 val steam = SteamSession(endpoints.getString("direct", null)) { status, hint, qr ->
@@ -393,7 +397,7 @@ object RuntimeState {
                 }
                 session = steam
                 val pair = if (keepAlive) {
-                    withTimeout(165000) {
+                    withTimeout(SteamLoginKeepAlive.TIMEOUT_MS) {
                         val credentials = withContext(Dispatchers.IO) {
                             steam.prepareLogin(name, password, null)
                         }
@@ -404,10 +408,7 @@ object RuntimeState {
                 } else {
                     val credentials = withContext(Dispatchers.IO) {
                         withTimeout(180000) {
-                            val saved = if (restore) {
-                                retry ?: store.load()?.also { savedLoaded = true }
-                                    ?: throw UserFailure("请重新登录")
-                            } else null
+                            val saved = retry ?: store.load() ?: throw SavedLoginRejected("请重新登录")
                             steam.prepareLogin(name, password, saved)
                         }
                     }
@@ -440,11 +441,7 @@ object RuntimeState {
                 if(current != generation) return@launch
                 AppLog.record(Event.LOGIN_FAILED, e)
                 val interrupted = e is SteamLinkLost || e is TimeoutCancellationException
-                val invalidSavedLogin = restore && retry == null && !interrupted && (
-                    e is SavedLoginRejected ||
-                        (!savedLoaded && e !is java.security.GeneralSecurityException)
-                )
-                if (invalidSavedLogin) {
+                if (restore && retry == null && e is SavedLoginRejected) {
                     withContext(Dispatchers.IO) { store.clear() }
                     clearProfile(context)
                 }
@@ -464,6 +461,7 @@ object RuntimeState {
             EResult.InvalidPassword -> "Steam 账号或密码有误"
             EResult.RateLimitExceeded -> "Steam 登录过于频繁，请稍后再试"
             EResult.TwoFactorCodeMismatch, EResult.InvalidLoginAuthCode -> "Steam 验证码有误"
+            EResult.Expired, EResult.FileNotFound -> "本次 Steam 登录已过期，请重新登录"
             null -> "Steam 未完成身份验证，请重试"
             else -> "Steam 身份验证失败（$result）"
         }

@@ -146,10 +146,14 @@ class _LogPageState extends State<LogPage> {
           content: Text(path?.isNotEmpty == true ? '已保存到 $path' : '已打开分享面板'),
         ),
       );
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('导出日志失败，请重试')));
+      final message = error is PlatformException && error.code == 'LOG_EXPORT'
+          ? error.message
+          : null;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message ?? '导出日志失败，请重试')),
+      );
     } finally {
       if (mounted) setState(() => exporting = false);
     }

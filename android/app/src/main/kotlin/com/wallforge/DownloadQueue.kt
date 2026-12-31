@@ -30,6 +30,21 @@ internal class DownloadTask(
     var labels = NodeLabels()
     fun log(entry: Diagnostic) = AppLog.write(entry.copy(task = number))
     var cover: String? = null
+    var webReady = false
+        private set
+
+    @Synchronized fun attachCover(path: String): Boolean {
+        if (published || webReady) return false
+        cover = path
+        return true
+    }
+
+    // Once the local project exists, later covers go straight to the library.
+    @Synchronized fun markWebReady(): String? {
+        webReady = true
+        return cover.also { cover = null }
+    }
+
     var message = "等待下载"
     @Volatile var written = 0L
     var total = 0L
@@ -177,6 +192,7 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
 
     fun finishPaused(item: DownloadTask, toFront: Boolean = false) {
         check(item === current)
+        if (item.webReady) revision++
         pending.remove(item.id)
         item.pausedByUser = false
         item.pauseToFront = false
@@ -220,9 +236,7 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
 
     fun attachCover(id: String, cover: String): Boolean {
         val item = pending[id] ?: paused[id] ?: return false
-        if (item.published) return false
-        item.cover = cover
-        return true
+        return item.attachCover(cover)
     }
 
     fun remove(id: String): DownloadTask? {
@@ -254,18 +268,18 @@ internal class DownloadQueue(private val persist: (List<SavedDownload>) -> Unit 
         item.pauseToFront = false
         item.pauseCompletion?.complete(Unit)
         item.pauseCompletion = null
-        if (item.published) {
-            revision++
-        } else if (error != null) {
+        if (item.published || item.webReady || (error == null && !cancelled)) revision++
+        if (!item.published && error != null) {
             item.message = error
             item.speed = 0
             failed[item.id] = item
-        } else if (!cancelled) revision++
+        }
         save()
     }
 
     fun stop() {
         val head = current ?: return
+        if (head.webReady) revision++
         head.cancelStarted = null
         head.cancellation?.complete(Unit)
         head.cancellation = null

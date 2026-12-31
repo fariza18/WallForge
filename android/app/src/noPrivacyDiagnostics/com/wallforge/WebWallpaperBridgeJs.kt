@@ -6,7 +6,7 @@ internal object WebWallpaperBridgeJs {
           'use strict';
           if (window.__wallforge) return;
           ${WebWallpaperCompatJs.source}
-          let fps = 30, paused = true, audioActive = false, pendingAudioZero = false, last = 0, lastAudio = -Infinity, next = 1, timer = 0;
+          let fps = 30, audioFps = 30, paused = true, audioActive = false, pendingAudioZero = false, last = 0, lastAudio = -Infinity, next = 1, timer = 0;
           const callbacks = new Map(), listeners = {}, latest = {};
           const audioData = new Float32Array(128);
           const nativeFrame = window.requestAnimationFrame.bind(window);
@@ -16,7 +16,7 @@ internal object WebWallpaperBridgeJs {
             if (paused) return;
             if (now - last >= 1000 / fps - 0.5) {
               last = now;
-              if (audioActive && typeof window.__wallforgeAudio === 'function' && now - lastAudio >= 1000 / 30 - 0.5) {
+              if (audioActive && typeof window.__wallforgeAudio === 'function' && now - lastAudio >= 1000 / audioFps - 0.5) {
                 lastAudio = now;
                 try { window.__wallforgeAudio(audioData); } catch (_) {}
               }
@@ -102,13 +102,12 @@ internal object WebWallpaperBridgeJs {
           });
           try { Object.defineProperty(navigator, 'serviceWorker', {value:undefined}); } catch (_) {}
           window.WebSocket = function() { throw new Error('Offline wallpaper'); };
-          ['click','dblclick','pointerdown','pointerup','touchstart','touchmove','touchend','wheel']
-            .forEach(type => addEventListener(type, event => {
-              event.preventDefault(); event.stopImmediatePropagation();
-            }, {capture:true, passive:false}));
+          ${WebWallpaperTapJs.source}
           window.__wallforge = Object.freeze({
+            tap,
             apply(state) {
               fps = state.fps === 30 ? 30 : 60;
+              audioFps = state.audioFps === 15 ? 15 : 30;
               language = state.language || 'zh-chs';
               window.__wallforgeSetMuted?.(!!state.muted || !!state.paused);
               const wasPaused = paused;

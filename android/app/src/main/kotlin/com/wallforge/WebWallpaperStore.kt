@@ -20,12 +20,7 @@ internal data class WebWallpaperConfig(
     val muted: Boolean = false,
     val supportsParallax: Boolean = true,
     val supportsAudio: Boolean = true,
-) : java.io.Serializable
-
-internal data class WebWallpaperSnapshot(
-    val selected: WebWallpaperConfig,
-    val work: WebWallpaperConfig,
-    val hadWork: Boolean,
+    val tapEnabled: Boolean = false,
 ) : java.io.Serializable
 
 internal data class WebWallpaperCapabilities(val parallax: Boolean?, val audio: Boolean?)
@@ -90,44 +85,13 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
             work.optBoolean("muted", false),
             work.optBoolean("supportsParallax", true),
             work.optBoolean("supportsAudio", true),
+            work.optBoolean("tapEnabled", false),
         )
-    }
-
-    fun snapshot(id: String): WebWallpaperSnapshot = synchronized(lock) {
-        val data = data()
-        val hadWork = data.optJSONObject("works")?.has(id) == true
-        WebWallpaperSnapshot(config(data, null), config(data, id), hadWork)
     }
 
     fun runtimeState(id: String): Pair<WebWallpaperConfig, Map<String, Any>> = synchronized(lock) {
         val data = data()
         config(data, id) to values(data, id)
-    }
-
-    fun restore(snapshot: WebWallpaperSnapshot, id: String) = synchronized(lock) {
-        val data = data()
-        if (snapshot.selected.id == null) data.remove("id") else data.put("id", snapshot.selected.id)
-        data.put("fps", snapshot.selected.fps)
-        data.put("scale", snapshot.selected.scale)
-        data.put("rotation", snapshot.selected.rotation)
-        val works = data.optJSONObject("works")
-        if (snapshot.hadWork) {
-            val restoredWorks = works ?: JSONObject()
-            val work = restoredWorks.optJSONObject(id) ?: JSONObject()
-            work.put("frameMode", snapshot.work.frameMode)
-            work.put("zoom", snapshot.work.zoom)
-            work.put("panX", snapshot.work.panX)
-            work.put("panY", snapshot.work.panY)
-            work.put("networkMode", snapshot.work.networkMode)
-            work.put("muted", snapshot.work.muted)
-            restoredWorks.put(id, work)
-            data.put("works", restoredWorks)
-        } else if (works != null) {
-            works.remove(id)
-            if (works.length() == 0) data.remove("works")
-        }
-        storage.write(data.toString())
-        publish(null)
     }
 
     fun update(
@@ -171,6 +135,7 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
         panY: Double? = null,
         networkMode: String? = null,
         muted: Boolean? = null,
+        tapEnabled: Boolean? = null,
     ) {
         if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
         validateWebFraming(frameMode, zoom, panX, panY, networkMode)
@@ -184,6 +149,7 @@ internal class WebWallpaperStore(private val storage: WebWallpaperStorage) {
             panY?.let { work.put("panY", it) }
             networkMode?.let { work.put("networkMode", it) }
             muted?.let { work.put("muted", it) }
+            tapEnabled?.let { work.put("tapEnabled", it) }
             works.put(id, work)
             data.put("works", works)
             storage.write(data.toString())

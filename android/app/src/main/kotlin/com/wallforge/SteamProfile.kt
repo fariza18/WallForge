@@ -26,7 +26,11 @@ internal fun wallpaperOwnership(result: EResult, response: CPlayer_GetOwnedGames
 }
 
 internal fun requireWallpaperEngineOwned(ownership: String?) {
-    if (ownership == "notOwned") throw UserFailure("请先拥有 Wallpaper Engine：壁纸引擎")
+    when (ownership) {
+        "owned" -> return
+        "notOwned" -> throw UserFailure("当前账号未拥有 Wallpaper Engine，禁止下载和订阅")
+        else -> throw UserFailure("正版验证未通过，禁止下载和订阅，请刷新账号资料")
+    }
 }
 
 private suspend fun <T> profileQuery(timeout: Long = 12000, block: suspend () -> T): T? = try {

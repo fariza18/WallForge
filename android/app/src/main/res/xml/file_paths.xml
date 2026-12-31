@@ -5,6 +5,5 @@
     <external-files-path name="localized_videos" path="视频/" />
     <external-files-path name="scenes" path="scenes/" />
     <external-files-path name="localized_scenes" path="场景/" />
-    <external-files-path name="localized_web" path="网页/" />
     <cache-path name="log_export" path="log-export/" />
 </paths>

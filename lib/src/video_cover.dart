@@ -59,22 +59,23 @@ Future<File?> workshopPreviewFile(String url) async {
 Future<File?> _validated(File file) async {
   if (await file.length() > (16 << 20)) return null;
   final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-  final codec = await ui.instantiateImageCodecWithSize(
-    buffer,
-    getTargetSize: (width, height) {
-      if (width >= height && width > 160) {
-        return const ui.TargetImageSize(width: 160);
-      }
-      if (height > 160) return const ui.TargetImageSize(height: 160);
-      return const ui.TargetImageSize();
-    },
-  );
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
   try {
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    codec = await descriptor.instantiateCodec(
+      targetWidth: width >= height && width > 160 ? 160 : null,
+      targetHeight: height > width && height > 160 ? 160 : null,
+    );
     final frame = await codec.getNextFrame();
     frame.image.dispose();
     return file;
   } finally {
-    codec.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
   }
 }
 

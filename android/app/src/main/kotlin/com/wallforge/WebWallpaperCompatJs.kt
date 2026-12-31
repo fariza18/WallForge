@@ -5,6 +5,23 @@ internal object WebWallpaperCompatJs {
         window.wallpaperGetUtilities = () => Object.freeze({
           isScreensaver: () => false, isWallpaper: () => true
         });
+        // Let the work repair an undersized initial canvas using its own resize handler.
+        addEventListener('load', () => {
+          const delays = [250, 750, 2000, 5000];
+          function check() {
+            let small = false;
+            for (const canvas of document.querySelectorAll('canvas')) {
+              const box = canvas.getBoundingClientRect();
+              if (box.width <= 0 || box.height <= 0 ||
+                  Math.abs(box.left) > 1 || Math.abs(box.top) > 1) continue;
+              if (box.width >= innerWidth * .95 && box.height >= innerHeight * .95) return;
+              small = true;
+            }
+            if (small) dispatchEvent(new Event('resize'));
+            else if (delays.length) setTimeout(() => requestAnimationFrame(check), delays.shift());
+          }
+          requestAnimationFrame(check);
+        }, {once:true});
         (() => {
           let mute = true, isPaused = true, internalPause = false, internalSuspend = false;
           const preferences = new WeakMap(), trackedMedia = new WeakSet();

@@ -1,10 +1,17 @@
 package com.wallforge
 
+import android.app.KeyguardManager
+import android.app.WallpaperManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
+import android.os.Bundle
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.Surface
 import android.view.SurfaceHolder
 
@@ -14,20 +21,37 @@ class UnifiedWallpaperService : WallpaperService() {
         AppLog.initialize(applicationContext, recordStart = false)
     }
 
-    override fun onCreateEngine(): Engine = VideoEngine()
+    override fun onCreateEngine(): Engine = if (Build.VERSION.SDK_INT >= 36) ApplyEngine() else VideoEngine()
 
-    private inner class VideoEngine : Engine() {
+    @android.annotation.TargetApi(36)
+    private inner class ApplyEngine : VideoEngine() {
+        override fun onApplyWallpaper(which: Int): android.app.wallpaper.WallpaperDescription? {
+            if (!isPreview || !targets.request(which)) return null
+            // Two choices can use the same service but represent different wallpapers.
+            return android.app.wallpaper.WallpaperDescription.Builder()
+                .setId(java.util.UUID.randomUUID().toString()).build()
+        }
+    }
+
+    private open inner class VideoEngine : Engine() {
         private val main = Handler(Looper.getMainLooper())
         private val store = VideoWallpaperStore(this@UnifiedWallpaperService)
         private val modeStore = WallpaperModeStore(this@UnifiedWallpaperService)
+        protected val targets = WallpaperTargets(this@UnifiedWallpaperService)
+        private var screen = HOME_SCREEN
         private var webRenderer: WebWallpaperRenderer? = null
+        private val taps = WebWallpaperTap(
+            ViewConfiguration.get(this@UnifiedWallpaperService).scaledTouchSlop,
+            ViewConfiguration.getLongPressTimeout(),
+        )
+        private val keyguard = getSystemService(KeyguardManager::class.java)
         private var removeObserver: (() -> Unit)? = null
         private var removeModeObserver: (() -> Unit)? = null
         private var surface: Surface? = null
         private var surfaceWidth = 0
         private var surfaceHeight = 0
         private var renderer: VideoWallpaperGlRenderer? = null
-        private var config = store.get()
+        private var config = VideoWallpaperConfig()
         private var player: MediaPlayer? = null
         private var playerPath: String? = null
         private var prepared = false
@@ -35,13 +59,67 @@ class UnifiedWallpaperService : WallpaperService() {
         private var destroyed = false
         private var failedConfig: VideoWallpaperConfig? = null
         private var rendererFailed = false
-        private var mode = modeStore.current()
+        private var mode = WallpaperMode.VIDEO
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
-            removeObserver = store.observe { latest -> main.post { applyConfig(latest) } }
-            removeModeObserver = modeStore.observe { latest -> main.post { switchMode(latest) } }
-            setTouchEventsEnabled(false)
+            if (Build.VERSION.SDK_INT >= 34) screen = wallpaperFlags
+            refreshSelection()
+            removeObserver = store.observe { main.post { refreshSelection() } }
+            removeModeObserver = modeStore.observe { main.post { refreshSelection() } }
+            updateTouch()
+        }
+
+        private var touchEnabled = false
+        private val applyTouch = Runnable {
+            if (destroyed) return@Runnable
+            val enabled = acceptsTouch()
+            if (enabled == touchEnabled) return@Runnable
+            touchEnabled = enabled
+            setTouchEventsEnabled(enabled)
+        }
+
+        private fun updateTouch() {
+            taps.reset()
+            if (destroyed) return
+            // setTouchEventsEnabled can synchronously re-enter the system's surface creation callbacks.
+            main.removeCallbacks(applyTouch)
+            main.post(applyTouch)
+        }
+
+        private fun acceptsTouch() = visible && !destroyed && mode == WallpaperMode.WEB &&
+            webRenderer?.tapEnabled == true && screen != LOCK_SCREEN
+
+        private fun canTap() = acceptsTouch() && keyguard?.isKeyguardLocked == false
+
+        override fun onTouchEvent(event: MotionEvent) {
+            if (taps.touch(event) && canTap()) webRenderer?.tap(event.x, event.y)
+        }
+
+        override fun onCommand(action: String?, x: Int, y: Int, z: Int, extras: Bundle?, resultRequested: Boolean): Bundle? {
+            if (action == WallpaperManager.COMMAND_TAP && canTap() &&
+                taps.command(x.toFloat(), y.toFloat(), SystemClock.uptimeMillis())) {
+                webRenderer?.tap(x.toFloat(), y.toFloat())
+            }
+            return super.onCommand(action, x, y, z, extras, resultRequested)
+        }
+
+        override fun onWallpaperFlagsChanged(which: Int) {
+            screen = which
+            refreshSelection()
+            updateTouch()
+        }
+
+        private fun refreshSelection() {
+            if (destroyed) return
+            val choice = targets.selected(screen, isPreview)
+            if (mode == choice.kind) {
+                choice.video?.let(::applyConfig)
+                if (choice.web != null) webRenderer?.refresh()
+            } else {
+                config = choice.video ?: VideoWallpaperConfig()
+                switchMode(choice.kind)
+            }
         }
 
         override fun onSurfaceChanged(
@@ -75,7 +153,9 @@ class UnifiedWallpaperService : WallpaperService() {
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
+            if (visible && screen == LOCK_SCREEN && !isPreview) refreshSelection()
             this.visible = visible
+            updateTouch()
             PrivacyLog.visible(this@UnifiedWallpaperService, mode, visible)
             if (mode == WallpaperMode.WEB) {
                 if (visible && webRenderer == null && surface?.isValid == true) {
@@ -292,8 +372,8 @@ class UnifiedWallpaperService : WallpaperService() {
             if (destroyed || latest == mode) return
             PrivacyLog.mode(this@UnifiedWallpaperService, mode, latest)
             mode = latest
+            updateTouch()
             if (mode == WallpaperMode.VIDEO) {
-                config = store.get()
                 failedConfig = null
                 rendererFailed = false
             }
@@ -309,11 +389,14 @@ class UnifiedWallpaperService : WallpaperService() {
         }
 
         private fun webSession(): WebWallpaperRenderer =
-            webRenderer ?: WebWallpaperRenderer(this@UnifiedWallpaperService).also {
+            webRenderer ?: WebWallpaperRenderer(this@UnifiedWallpaperService, liveConfig = {
+                targets.selected(screen, isPreview).web ?: WebWallpaperConfig()
+            }, onTapChanged = ::updateTouch).also {
                 webRenderer = it
             }
 
         private fun releaseWebSession() {
+            taps.reset()
             webRenderer?.destroy()
             webRenderer = null
         }

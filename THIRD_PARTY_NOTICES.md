@@ -2,7 +2,7 @@
 
 **WallForge · 轻幕** 的原创源代码采用 [MIT License](LICENSE) 发布。仓库根目录的 `LICENSE` 仅覆盖轻幕原创代码，**不覆盖**构建与打包所引入的第三方开源依赖及原生共享库；各第三方组件均保留其原始版权与许可协议。
 
-完整依赖树与 Flutter 传递依赖的许可汇总同时随安装包内置于 Flutter 开源许可数据中。
+在「设置 → 关于 → 开源许可」中可离线查看下列 Android 直接依赖、原生媒体库的许可正文，以及 Flutter 收集的 Dart 包许可。Flutter 的自动收集不覆盖 Gradle 依赖。
 
 ## 1. Dart / Flutter 运行时依赖
 
@@ -23,16 +23,18 @@
 
 ## 2. Android / Kotlin 运行时依赖
 
-| 组件 | 版本 | 许可证 | 项目地址 |
+| 组件 | 版本 | 随附版权与许可正文 | 对应上游文件 |
 | --- | --- | --- | --- |
-| JavaSteam (`in.dragonbra:javasteam`) | 1.8.0 | MIT | https://github.com/Longi94/JavaSteam |
-| Ktor Client (`ktor-client-core/cio/websockets`) | 3.3.3 | Apache-2.0 | https://github.com/ktorio/ktor |
-| OkHttp (`okhttp` / `okhttp-coroutines`) | 5.3.2 | Apache-2.0 | https://github.com/square/okhttp |
-| Protocol Buffers (`protobuf-java`) | 4.31.1 | BSD-3-Clause | https://github.com/protocolbuffers/protobuf |
-| SpongyCastle (`com.madgag.spongycastle:prov`) | 1.58.0.0 | Bouncy Castle Licence (MIT-style) | https://github.com/rtyley/spongycastle |
-| XZ for Java (`org.tukaani:xz`) | 1.10 | 0BSD | https://tukaani.org/xz/java.html |
-| kotlinx-coroutines-android | 1.10.2 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
-| zstd-jni | 1.5.7-6 | BSD-2-Clause | https://github.com/luben/zstd-jni |
+| JavaSteam (`in.dragonbra:javasteam`) | 1.8.0 | [MIT](LICENSES/JavaSteam.txt) | [LICENSE](https://github.com/Longi94/JavaSteam/blob/1.8.0/LICENSE) |
+| Ktor Client (`ktor-client-core/cio/websockets`) | 3.3.3 | [Apache-2.0](LICENSES/Ktor.txt) | [LICENSE](https://github.com/ktorio/ktor/blob/3.3.3/LICENSE) · [客户端版权行](https://github.com/ktorio/ktor/blob/3.3.3/ktor-client/ktor-client-core/common/src/io/ktor/client/HttpClient.kt) |
+| OkHttp (`okhttp` / `okhttp-coroutines`) | 5.3.2 | [Apache-2.0](LICENSES/OkHttp.txt) | [LICENSE.txt](https://github.com/square/okhttp/blob/parent-5.3.2/LICENSE.txt) · [README 版权行](https://github.com/square/okhttp/blob/parent-5.3.2/README.md#license) |
+| Protocol Buffers (`protobuf-java`) | 4.31.1 | [BSD-3-Clause](LICENSES/protobuf-java.txt) | [LICENSE](https://github.com/protocolbuffers/protobuf/blob/v31.1/LICENSE) |
+| SpongyCastle (`com.madgag.spongycastle:prov` / `core`) | 1.58.0.0 | [Bouncy Castle Licence (MIT-style)](LICENSES/SpongyCastle.txt) | [LICENSE.html](https://github.com/rtyley/spongycastle/blob/sc-v1.58.0.0/LICENSE.html)（去除 HTML 标签） |
+| XZ for Java (`org.tukaani:xz`) | 1.10 | [0BSD](LICENSES/XZ.txt) | [COPYING](https://github.com/tukaani-project/xz-java/blob/v1.10/COPYING) |
+| kotlinx-coroutines-android | 1.10.2 | [Apache-2.0（含 NOTICE）](LICENSES/kotlinx.coroutines.txt) | [NOTICE.txt](https://github.com/Kotlin/kotlinx.coroutines/blob/1.10.2/license/NOTICE.txt) · [LICENSE.txt](https://github.com/Kotlin/kotlinx.coroutines/blob/1.10.2/LICENSE.txt) |
+| zstd-jni（含 Zstandard） | 1.5.7-6 | [JNI 的 BSD-2-Clause 与原生库的 BSD-3-Clause](LICENSES/zstd-jni.txt) | [JNI LICENSE](https://github.com/luben/zstd-jni/blob/v1.5.7-6/LICENSE) · [原生库 LICENSE](https://github.com/luben/zstd-jni/blob/v1.5.7-6/src/main/native/LICENSE) |
+
+更新 `android/app/build.gradle.kts` 中的直接依赖时，按版本标签同步本表、`LICENSES/` 正文与 `lib/src/licenses_page.dart` 的组件列表。`pubspec.yaml` 将 `LICENSES/` 的直接子文件打入应用。
 
 ## 3. 原生动态库（LGPL）许可与源码交付说明
 

@@ -42,7 +42,7 @@ internal fun videoMime(extension: String) = when (extension.lowercase()) {
     else -> "video/*"
 }
 
-internal class DownloadFolder(context: Context) : SceneDownloads {
+internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
     init {
         runCatching { DownloadLayout.ensure(context) }.onFailure { AppLog.record(Event.FOLDER, it) }
     }
@@ -218,8 +218,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         }.toMap()
         val oldCreatedRoot = preferences.getBoolean("createdRoot", false)
         val sameRoot = oldRoot != null && root != null && sameDocument(oldRoot, root)
-        val ownedCategories = if (sameRoot) oldDirectories.keys + createdCategories else createdCategories
-        preferences.edit().putString("selected", tree?.toString())
+        val editor = preferences.edit().putString("selected", tree?.toString())
             .putString("root", root?.toString())
             .putString("directory", categories["视频"]?.toString())
             .putString("directory:video", categories["视频"]?.toString())
@@ -227,27 +226,27 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
             .putString("directory:web", categories["网页"]?.toString())
             .putString("path", path)
             .putBoolean("createdRoot", createdRoot || sameRoot && oldCreatedRoot)
-            .apply()
-        if (!sameRoot && previous != null) {
-            oldDirectories.values.forEach(::deleteIfEmptyDirectory)
-            if (oldCreatedRoot) oldRoot?.let(::deleteIfEmptyDirectory)
-            DownloadLayout.folders.forEach { preferences.edit().remove("created:$it").apply() }
-        }
-        val editor = preferences.edit()
-        categories.forEach { (name, uri) ->
-            if (name in ownedCategories) editor.putString("created:$name", uri.toString())
+        for (name in DownloadLayout.folders) {
+            val uri = categories[name]
+            val stillOwned = sameRoot && uri != null && oldDirectories[name]?.let { sameDocument(it, uri) } == true
+            if (stillOwned || name in createdCategories) editor.putString("created:$name", uri.toString())
+            else editor.remove("created:$name")
         }
         editor.apply()
+        if (!sameRoot && previous != null) {
+            oldDirectories.forEach { (name, uri) -> deleteIfEmptyDirectory(uri, name) }
+            if (oldCreatedRoot) oldRoot?.let { deleteIfEmptyDirectory(it, videoFolder) }
+        }
         previous?.let(::releaseIfUnused)
     }
 
     private fun sameDocument(a: Uri, b: Uri) =
         a.authority == b.authority && DocumentsContract.getDocumentId(a) == DocumentsContract.getDocumentId(b)
 
-    private fun deleteIfEmptyDirectory(uri: Uri) {
+    private fun deleteIfEmptyDirectory(uri: Uri, expectedName: String) {
         runCatching {
             val entry = info(uri) ?: return
-            if (entry.mime == Document.MIME_TYPE_DIR &&
+            if (entry.name == expectedName && entry.mime == Document.MIME_TYPE_DIR &&
                 entry.flags and Document.FLAG_SUPPORTS_DELETE.toLong() != 0L &&
                 children(uri, findFolder = false) == null) deleteDocument(uri)
         }.onFailure { AppLog.record(Event.FOLDER, it) }
@@ -270,7 +269,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         DocumentsContract.getTreeDocumentId(a) == DocumentsContract.getTreeDocumentId(b)
 
     private fun forgetDocument(key: String, uri: Uri) {
-        val editor = preferences.edit().remove(key)
+        val editor = preferences.edit().remove(key).remove("name:$key")
         val (type, id) = key.split(':', limit = 2).let { parts ->
             (parts.firstOrNull().orEmpty()) to parts.getOrNull(1).orEmpty()
         }
@@ -291,8 +290,9 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
             resolver.query(uri, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use {
                 !it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
                     !it.extras.containsKey(DocumentsContract.EXTRA_ERROR) && !it.moveToFirst()
-            } == true || confirmedExternalStorageMissing(uri)
-        }.getOrDefault(false)
+            } == true
+        }.getOrElse { if (it is FileNotFoundException) false else return false } ||
+            runCatching { confirmedExternalStorageMissing(uri) }.getOrDefault(false)
         if (missing) forgetDocument(key, uri)
         return missing
     }
@@ -384,36 +384,37 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         forgetDocument("scene:$id", uri)
     }
 
-    fun deleteWeb(id: String) {
-        deleteIndexed("pendingWeb:$id")
+    override fun deleteWeb(id: String, title: String) {
+        deletePendingWeb(id)
         val raw = preferences.getString("web:$id", null) ?: return
+        val original = preferences.getString("name:web:$id", null) ?: "${safeName(title)} [$id]"
         // A failed recursive delete must never remain indexed as a complete mirror.
-        if (!preferences.edit().remove("web:$id").putString("pendingWeb:$id", raw).commit()) {
+        if (!preferences.edit().remove("web:$id").remove("name:web:$id")
+                .putString("pendingWeb:$id", raw).putString("name:pendingWeb:$id", original).commit()) {
             throw UserFailure("无法登记待删除网页，请重试")
         }
-        deleteIndexed("pendingWeb:$id")
+        deletePendingWeb(id)
     }
 
-    fun hasWebMirror(id: String): Boolean {
+    override fun hasWebMirror(id: String): Boolean {
         val raw = preferences.getString("web:$id", null) ?: return false
         val directory = Uri.parse(raw)
         val valid = runCatching {
-            info(directory)?.mime == Document.MIME_TYPE_DIR &&
+            val entry = info(directory)
+            entry?.mime == Document.MIME_TYPE_DIR && entry.name == preferences.getString("name:web:$id", entry.name) &&
                 children(directory, findFolder = false) != null
         }.getOrDefault(false)
         if (!valid) forgetIfMissing("web:$id", directory)
         return valid
     }
 
-    private fun deleteIndexed(key: String) {
+    private fun deletePendingWeb(id: String) {
+        val key = "pendingWeb:$id"
         val raw = preferences.getString(key, null) ?: return
-        val uri = Uri.parse(raw)
-        if (forgetIfMissing(key, uri)) return
-        val entry = info(uri) ?: throw UserFailure("暂时无法访问下载文件夹，请稍后重试")
         try {
-            if (entry.mime == Document.MIME_TYPE_DIR) deleteTree(uri)
-            else if (!deleteDocument(uri)) throw IOException()
-            forgetDocument(key, uri)
+            cleanPending(key, raw)
+        } catch (e: UserFailure) {
+            throw e
         } catch (_: Exception) { throw UserFailure("删除文件失败，请检查文件夹权限") }
     }
 
@@ -435,15 +436,15 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         if (!deleteDocument(directory)) throw IOException()
     }
 
-    fun mirrorWeb(id: String, title: String, source: File) {
-        val parent = categoryDirectory("web") ?: return
-        deleteIndexed("pendingWeb:$id")
+    override fun mirrorWeb(id: String, title: String, source: File) {
+        val parent = categoryDirectory("web") ?: throw UserFailure("下载文件夹不可用，请重新选择")
+        deletePendingWeb(id)
         // Keep a stable document URI: some providers change it during rename, breaking crash recovery.
         val temporary = DocumentsContract.createDocument(
             resolver, parent, Document.MIME_TYPE_DIR, "${safeName(title)} [$id]",
         )
             ?: throw UserFailure("无法创建网页镜像目录")
-        val temporaryName = info(temporary)?.name ?: run {
+        val temporaryName = info(temporary)?.name?.takeIf { it.isNotEmpty() } ?: run {
             runCatching { deleteTree(temporary) }
             throw UserFailure("无法读取网页镜像目录")
         }
@@ -453,16 +454,18 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
             throw UserFailure("无法登记网页镜像目录")
         }
         try {
-            for (file in WebPaths.files(source)) {
+            for (file in WebPaths.mirrorFiles(source)) {
                 val relative = file.relativeTo(source).invariantSeparatorsPath
                 val targetParent = ensureRelativeDirectory(temporary, relative.substringBeforeLast('/', ""))
                 copyFile(targetParent, file.name, file)
             }
             val old = preferences.getString("web:$id", null)?.let(Uri::parse)
-            if (!preferences.edit().putString("web:$id", temporary.toString()).remove(pendingKey).commit()) throw IOException()
+            val oldName = preferences.getString("name:web:$id", null) ?: "${safeName(title)} [$id]"
+            if (!preferences.edit().putString("web:$id", temporary.toString())
+                    .putString("name:web:$id", temporaryName).remove(pendingKey).commit()) throw IOException()
             markAdded("web", id)
             old?.takeIf { !sameDocument(it, temporary) }?.let {
-                runCatching { deleteTree(it) }.onFailure { AppLog.record(Event.FOLDER, it) }
+                deleteIfEmptyDirectory(it, oldName)
             }
         } catch (error: Exception) {
             runCatching { deleteTree(temporary) }.onSuccess { forgetDocument(pendingKey, temporary) }
@@ -476,14 +479,22 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         for (part in path.split('/')) {
             current = childrenByName(current, part)
                 ?: DocumentsContract.createDocument(resolver, current, Document.MIME_TYPE_DIR, part)
+                    ?.also { requireMirrorName(part, info(it)?.name) }
                 ?: throw IOException()
         }
         return current
     }
 
     private fun copyFile(parent: Uri, name: String, source: File) {
-        val target = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
-            ?: throw IOException()
+        val target = createMirrorFile(
+            name,
+            create = { mime, label -> DocumentsContract.createDocument(resolver, parent, mime, label) },
+            displayName = { info(it)?.name },
+            rename = { uri, label ->
+                if (childrenByName(parent, label) != null) throw IOException()
+                DocumentsContract.renameDocument(resolver, uri, label)
+            },
+        )
         resolver.openOutputStream(target, "w")?.use { output ->
             source.inputStream().buffered().use { it.copyTo(output) }
         } ?: throw IOException()
@@ -501,25 +512,25 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         for ((key, value) in preferences.all) {
             if (!(key.startsWith("pending:") || key.startsWith("pendingDir:") ||
                     key.startsWith("pendingWeb:")) || value !is String) continue
-            val uri = Uri.parse(value)
-            val removed = runCatching {
-                val entry = info(uri) ?: return@runCatching forgetIfMissing(key, uri)
-                val expectedName = when {
-                    key.startsWith("pending:") -> key.removePrefix("pending:")
-                    key.startsWith("pendingDir:") -> key.removePrefix("pendingDir:").substringAfter(':', "")
-                    else -> null
-                }
-                if (expectedName != null && entry.name != expectedName) return@runCatching false
-                if (entry.mime == Document.MIME_TYPE_DIR) {
-                    deleteTree(uri)
-                    true
-                } else {
-                    deleteDocument(uri)
-                }
-            }.getOrDefault(false)
-            if (removed) forgetDocument(key, uri)
-            else AppLog.write(Diagnostic(Event.REMOVE, Fault.STORAGE))
+            runCatching { cleanPending(key, value) }.onFailure { AppLog.write(Diagnostic(Event.REMOVE, Fault.STORAGE)) }
         }
+    }
+
+    private fun cleanPending(key: String, raw: String) {
+        val uri = Uri.parse(raw)
+        if (preferences.all.any { (k, v) ->
+            v == raw && (k.startsWith("video:") || k.startsWith("scene:") || k.startsWith("web:"))
+        }) return forgetDocument(key, uri)
+        val entry = info(uri)
+        if (entry == null && forgetIfMissing(key, uri)) return
+        if (entry == null || entry.name.isEmpty() || entry.mime.isEmpty()) {
+            throw UserFailure("暂时无法访问下载文件夹，请稍后重试")
+        }
+        val folder = entry.mime == Document.MIME_TYPE_DIR
+        if (pendingCopyCanBeDeleted(key, entry.name, folder, preferences.getString("name:$key", null))) {
+            if (folder) deleteTree(uri) else if (!deleteDocument(uri)) throw IOException()
+        }
+        forgetDocument(key, uri)
     }
 
     suspend fun save(id: String, title: String, source: File) =
@@ -540,12 +551,14 @@ internal class DownloadFolder(context: Context) : SceneDownloads {
         val label = if (type == "scene") "场景" else "视频"
         val old = preferences.getString("$type:$id", null)?.let(Uri::parse)
         var pending: Uri? = null
-        val tempName = ".wallforge-${UUID.randomUUID()}.partial"
-        val pendingKey = "pending:$tempName"
+        val nonce = UUID.randomUUID()
+        val tempName = ".wallforge-$nonce.partial"
+        var pendingKey = "pending:$tempName"
         try {
             val writing = DocumentsContract.createDocument(resolver, target, "application/octet-stream", tempName)
                 ?: throw IOException()
             pending = writing
+            info(writing)?.name?.takeIf { nonce.toString() in it }?.let { pendingKey = "pending:$it" }
             if (!preferences.edit().putString(pendingKey, writing.toString()).commit()) throw IOException()
             val output = resolver.openOutputStream(writing, "w") ?: throw IOException()
             output.use { out ->

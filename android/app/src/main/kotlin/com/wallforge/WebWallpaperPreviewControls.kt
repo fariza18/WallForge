@@ -31,12 +31,22 @@ internal class WebWallpaperPreviewControls(
     apply: () -> Unit,
 ) {
     private val group = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-    private val zoomLabel = TextView(activity).apply {
-        styleText(this)
-        textSize = 13f
-        gravity = Gravity.CENTER
-        setPadding(dp(14), dp(7), dp(14), dp(7))
-        background = capsule(18, 0x9914161b.toInt())
+    var interactive = false
+        private set
+    private val adjustButton = button("调整") { selectMode(false) }
+    private val interactButton = button("互动") { selectMode(true) }
+    private val modes = row().apply {
+        isClickable = true
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        background = capsule(28, 0xa614161b.toInt())
+        if (current().tapEnabled) {
+            addButton(adjustButton, 106, 44)
+            addButton(interactButton, 68, 44)
+        } else {
+            adjustButton.isClickable = false
+            adjustButton.isFocusable = false
+            addButton(adjustButton, 72, 32)
+        }
     }
     private val joystick = RotationJoystickView(activity).apply { visibility = View.GONE }
     private var rotationButton: Button? = null
@@ -53,25 +63,26 @@ internal class WebWallpaperPreviewControls(
 
     init {
         val bar = row().apply {
+            isClickable = true
             setPadding(dp(4), dp(3), dp(4), dp(3))
             background = capsule(30, 0x7814161b)
         }
-        bar.addView(button("‹ 返回", close), LinearLayout.LayoutParams(dp(78), dp(48)))
-        bar.addView(button("旋转") {
+        bar.addButton(button("‹ 返回", close), 78, 48)
+        bar.addButton(button("旋转") {
             changed(current().copy(rotation = (current().rotation + 90) % 360))
-        }.also(::watchRotation), LinearLayout.LayoutParams(dp(72), dp(48)))
+        }.also(::watchRotation), 72, 48)
         val applyButton = button("应用壁纸", apply).apply {
             setTextColor(0xff18200d.toInt())
             setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             setTypeface(typeface, Typeface.BOLD)
             background = capsule(24, 0xffc6ff66.toInt())
         }
-        bar.addView(applyButton, LinearLayout.LayoutParams(dp(112), dp(48)))
+        bar.addButton(applyButton, 112, 48)
         group.addView(bar)
         root.addView(group, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             setMargins(dp(8), 0, dp(8), dp(8))
         })
-        root.addView(zoomLabel, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        root.addView(modes, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         val joystickSize = dp(144)
         root.addView(joystick, FrameLayout.LayoutParams(joystickSize, joystickSize))
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -91,24 +102,41 @@ internal class WebWallpaperPreviewControls(
             position.rightMargin = dp(8) + sides[1]
             position.bottomMargin = dp(8) + sides[3]
             group.layoutParams = position
-            (zoomLabel.layoutParams as FrameLayout.LayoutParams).also {
+            (modes.layoutParams as FrameLayout.LayoutParams).also {
                 it.topMargin = dp(12) + sides[2]
-                zoomLabel.layoutParams = it
+                modes.layoutParams = it
             }
             insets
         }
         root.requestApplyInsets()
-        refresh()
+        selectMode(false)
     }
 
     fun refresh() {
         val config = current()
-        zoomLabel.text = String.format(java.util.Locale.ROOT, "%.2f×", config.zoom)
+        val zoom = String.format(java.util.Locale.ROOT, "%.2f×", config.zoom)
+        adjustButton.text = if (config.tapEnabled) "调整 $zoom" else zoom
+    }
+
+    fun selectMode(interact: Boolean) {
+        cancelGesture()
+        interactive = interact && current().tapEnabled
+        group.visibility = if (interactive) View.GONE else View.VISIBLE
+        fun select(button: Button, selected: Boolean) {
+            button.isSelected = selected
+            button.setTextColor(if (selected) 0xff18200d.toInt() else Color.WHITE)
+            button.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            button.background = if (selected) capsule(24, 0xffc6ff66.toInt()) else null
+        }
+        select(adjustButton, current().tapEnabled && !interactive)
+        select(interactButton, interactive)
+        refresh()
     }
 
     fun tapCanvas() {
+        if (interactive) return
         group.visibility = if (group.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        zoomLabel.visibility = group.visibility
+        modes.visibility = group.visibility
         if (group.visibility != View.VISIBLE) cancelGesture()
     }
 
@@ -261,9 +289,17 @@ internal class WebWallpaperPreviewControls(
         joystick.updateState(dx, dy, next)
     }
 
+    private fun LinearLayout.addButton(button: Button, width: Int, height: Int) {
+        button.minWidth = dp(width)
+        addView(button, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(height), width.toFloat()))
+    }
+
     private fun button(label: String, click: () -> Unit) = Button(activity).apply {
         text = label
         textSize = 13f
+        maxLines = 1
+        setAutoSizeTextTypeUniformWithConfiguration(dp(10), textSize.roundToInt().coerceAtLeast(dp(11)),
+            1, android.util.TypedValue.COMPLEX_UNIT_PX)
         isAllCaps = false
         minimumWidth = 0
         minWidth = 0

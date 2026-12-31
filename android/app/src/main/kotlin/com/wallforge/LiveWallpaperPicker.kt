@@ -7,9 +7,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 
 internal const val LIVE_WALLPAPER_INSTANT_RETURN_MS = 1_000L
 
@@ -19,22 +21,27 @@ internal class LiveWallpaperPicker(
     private val onFinished: (Boolean) -> Unit = {},
 ) {
     private val app = context.applicationContext
-    private val manager = WallpaperManager.getInstance(app)
+    private val targets = WallpaperTargets(app)
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Bundle? = null
+    private var requestId: String? = null
     private var requestFinished: ((Boolean) -> Unit)? = null
     private var returnedAt = 0L
     private val settle = Runnable { checkReturned() }
     val isPending: Boolean get() = pending != null
 
-    fun open(component: ComponentName, finished: ((Boolean) -> Unit)? = null): Boolean {
+    fun open(choice: WallpaperChoice, finished: ((Boolean) -> Unit)? = null): Boolean {
         if (pending != null) return false
+        requestId = targets.begin(choice)
+        val component = ComponentName(app, UnifiedWallpaperService::class.java)
+        val before = app.screenState(component)
         requestFinished = finished
         val state = Bundle().apply {
+            putString("requestId", requestId)
             putString("component", component.flattenToString())
-            putBoolean("active", isLiveWallpaperActive(app, component))
-            putInt("home", wallpaperId(WallpaperManager.FLAG_SYSTEM))
-            putInt("lock", wallpaperId(WallpaperManager.FLAG_LOCK))
+            putInt("active", before.active)
+            putInt("home", before.home)
+            putInt("lock", before.lock)
         }
         val directed = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
             .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component)
@@ -53,10 +60,12 @@ internal class LiveWallpaperPicker(
             } catch (error: Exception) {
                 pending = null
                 requestFinished = null
+                targets.finish(requestId, 0)
                 throw error
             }
         }
         requestFinished = null
+        targets.finish(requestId, 0)
         throw UserFailure("无法打开系统壁纸选择页")
     }
 
@@ -93,12 +102,16 @@ internal class LiveWallpaperPicker(
             finish(false)
             return
         }
-        val active = isLiveWallpaperActive(app, component)
-        val changed = wallpaperId(WallpaperManager.FLAG_SYSTEM) != state.getInt("home") ||
-            wallpaperId(WallpaperManager.FLAG_LOCK) != state.getInt("lock")
+        val before = ScreenState(state.getInt("home"), state.getInt("lock"), state.getInt("active"))
+        val after = app.screenState(component)
+        val changed = before.idsKnown && after.idsKnown && (after.home != before.home || after.lock != before.lock)
         val result = state.takeIf { it.containsKey("result") }?.getInt("result")
-        val accepted = pickerApplied(state.getBoolean("fallback"), result, active,
-            state.getBoolean("active"), changed)
+        val confirmed = !state.getBoolean("fallback") && result == Activity.RESULT_OK
+        val destination = if (Build.VERSION.SDK_INT < 34) BOTH_SCREENS else
+            wallpaperDestination(before, after, targets.requested(), confirmed)
+        val accepted = pickerApplied(state.getBoolean("fallback"), result, after.active != 0,
+            before.active != 0, changed) && destination != 0 &&
+            (after.active and destination != 0 || confirmed)
         val elapsed = SystemClock.elapsedRealtime() - returnedAt
         val openedAt = state.getLong("openedAt", 0)
         val pickerElapsed = if (openedAt > 0) {
@@ -133,24 +146,33 @@ internal class LiveWallpaperPicker(
             }
             return
         }
-        if (!accepted && elapsed < 1_200) {
+        if (elapsed < 1_200 && (!accepted || !changed && targets.requested() == 0 || elapsed < 200)) {
             handler.postDelayed(settle, 100)
             return
         }
         pending = null
         returnedAt = 0
-        AppLog.write(Diagnostic(Event.WALLPAPER_PICKER, count = if (accepted) 1 else 0, ms = elapsed))
-        finish(accepted)
+        if (confirmed && destination == 0) {
+            Toast.makeText(app, "系统未返回应用到哪个屏幕，已保留原壁纸设置", Toast.LENGTH_LONG).show()
+        }
+        val sharedHomeId = if (destination == HOME_SCREEN && after.lock < 0) after.home else -1
+        val applied = finish(accepted, destination, before.lock, sharedHomeId)
+        AppLog.write(Diagnostic(Event.WALLPAPER_PICKER, count = if (applied) 1 else 0, ms = elapsed))
     }
 
-    private fun finish(accepted: Boolean) {
+    private fun finish(accepted: Boolean, destination: Int = 0, oldLock: Int = -1, sharedHomeId: Int = -1): Boolean {
+        val applied = targets.finish(requestId, if (accepted) destination else 0, oldLock, sharedHomeId)
         val callback = requestFinished ?: onFinished
         requestFinished = null
-        callback(accepted)
+        callback(applied)
+        return applied
     }
 
     fun save(out: Bundle) { out.putBundle("wallpaperPicker", pending) }
-    fun restore(saved: Bundle?) { pending = saved?.getBundle("wallpaperPicker") }
+    fun restore(saved: Bundle?) {
+        pending = saved?.getBundle("wallpaperPicker")
+        requestId = pending?.getString("requestId")
+    }
     fun cancelPending() {
         if (pending == null) return
         handler.removeCallbacks(settle)
@@ -158,8 +180,12 @@ internal class LiveWallpaperPicker(
         returnedAt = 0
         finish(false)
     }
-    fun destroy() { handler.removeCallbacks(settle) }
-    private fun wallpaperId(which: Int) = runCatching { manager.getWallpaperId(which) }.getOrDefault(-1)
+    fun destroy() {
+        handler.removeCallbacks(settle)
+        if (activity.isFinishing) cancelPending()
+        requestFinished?.invoke(false)
+        requestFinished = null
+    }
 
     private companion object { const val REQUEST = 4701 }
 }
@@ -176,15 +202,3 @@ internal fun shouldFallbackToChooser(
     pickerElapsedMs: Long,
 ) = !fallback && result == Activity.RESULT_CANCELED && !accepted && !changed &&
     pickerElapsedMs in 0 until LIVE_WALLPAPER_INSTANT_RETURN_MS
-
-internal fun isLiveWallpaperActive(context: Context, component: ComponentName): Boolean {
-    val manager = WallpaperManager.getInstance(context)
-    if (android.os.Build.VERSION.SDK_INT >= 34) {
-        return listOf(WallpaperManager.FLAG_SYSTEM, WallpaperManager.FLAG_LOCK).any { which ->
-            runCatching {
-                manager.getWallpaperInfo(which)?.component == component
-            }.getOrDefault(false)
-        }
-    }
-    return runCatching { manager.wallpaperInfo?.component == component }.getOrDefault(false)
-}

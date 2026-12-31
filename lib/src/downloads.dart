@@ -11,17 +11,7 @@ import 'cover.dart';
 Iterable<Map> downloads(Map state) =>
     (state['downloads'] as List? ?? const []).whereType<Map>();
 
-bool canDownload(Map state) =>
-    state['auth'] == 'ready' || state['remembered'] == true;
-
-const _ownershipRequiredMessage = '请先拥有 Wallpaper Engine：壁纸引擎';
-
-bool _blockUnowned(BuildContext context) {
-  if (!wallpaperEngineNotOwned(snapshot.value)) return false;
-  ScaffoldMessenger.of(context)
-      .showSnackBar(const SnackBar(content: Text(_ownershipRequiredMessage)));
-  return true;
-}
+bool canDownload(Map state) => state['auth'] == 'ready';
 
 Future<bool> enqueueWorks(
   BuildContext context,
@@ -30,11 +20,7 @@ Future<bool> enqueueWorks(
   final items = selection
       .where((item) => const ['Video', 'Scene', 'Web'].contains(item.type))
       .toList();
-  if (items.isEmpty || _blockUnowned(context)) return false;
-  if (!canDownload(snapshot.value)) {
-    await account(context);
-    if (!context.mounted || !canDownload(snapshot.value)) return false;
-  }
+  if (items.isEmpty) return false;
   final accepted = await _submit(context, {
     'items': [
       for (final item in items)
@@ -130,7 +116,11 @@ void _confirm(BuildContext context, int count, {required bool resume}) {
 }
 
 Future<bool> _submit(BuildContext context, Map args) async {
-  if (_blockUnowned(context)) return false;
+  if (!canDownload(snapshot.value)) {
+    await account(context);
+    if (!context.mounted || !canDownload(snapshot.value)) return false;
+  }
+  if (blockUnverified(context)) return false;
   try {
     final count = await channel.invokeMethod<int>('download', args);
     if (context.mounted) {
@@ -166,7 +156,7 @@ Future<void> _sendCovers(List<WorkshopItem> items) async {
   }
 }
 
-double? _progress(Map row) {
+double? downloadProgress(Map row) {
   final total = row['totalBytes'] as int? ?? 0;
   return total > 0 ? (row['writtenBytes'] as int) / total : null;
 }
@@ -184,7 +174,7 @@ class DownloadStatus extends StatelessWidget {
       final failed = row['phase'] == 'failed';
       final paused = row['phase'] == 'paused';
       final colors = Theme.of(context).colorScheme;
-      final progress = _progress(row);
+      final progress = downloadProgress(row);
       return Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 230),
@@ -252,11 +242,6 @@ class DownloadList extends StatelessWidget {
   const DownloadList({super.key});
 
   Future<void> _resumeAll(BuildContext context) async {
-    if (_blockUnowned(context)) return;
-    if (!canDownload(snapshot.value)) {
-      await account(context);
-      if (!context.mounted || !canDownload(snapshot.value)) return;
-    }
     await _submit(context, {'resumeAll': true});
   }
 
@@ -333,33 +318,28 @@ class DownloadList extends StatelessWidget {
   );
 }
 
+Future<void> retryDownload(BuildContext context, Map row) async {
+  await _submit(context, {
+    if (row['phase'] == 'paused') 'resume': true,
+    'items': [
+      {
+        'id': row['id'],
+        'title': row['title'],
+        'type': row['type'] ?? 'video',
+        'estimate': row['estimate'],
+      },
+    ],
+  });
+}
+
+Future<void> pauseDownload(BuildContext context, Map row) async {
+  await command(context, 'pauseDownload', {'id': row['id']});
+}
+
 class _DownloadRow extends StatelessWidget {
   const _DownloadRow(this.row, this.index);
   final Map row;
   final int index;
-
-  Future<void> retry(BuildContext context) async {
-    if (_blockUnowned(context)) return;
-    if (!canDownload(snapshot.value)) {
-      await account(context);
-      if (!context.mounted || !canDownload(snapshot.value)) return;
-    }
-    await _submit(context, {
-      if (row['phase'] == 'paused') 'resume': true,
-      'items': [
-        {
-          'id': row['id'],
-          'title': row['title'],
-          'type': row['type'] ?? 'video',
-          'estimate': row['estimate'],
-        },
-      ],
-    });
-  }
-
-  Future<void> pause(BuildContext context) async {
-    await command(context, 'pauseDownload', {'id': row['id']});
-  }
 
   Future<void> remove(BuildContext context) async {
     final written = row['writtenBytes'] as int? ?? 0;
@@ -402,7 +382,7 @@ class _DownloadRow extends StatelessWidget {
     final cancelling = row['cancelling'] == true;
     final pausing = row['pausing'] == true;
     final waiting = row['phase'] == 'waiting';
-    final progress = _progress(row);
+    final progress = downloadProgress(row);
     final speed = row['bytesPerSecond'] as int? ?? 0;
     final route = row['route'] as String? ?? '';
     final transferring =
@@ -532,7 +512,9 @@ class _DownloadRow extends StatelessWidget {
             IconButton(
               tooltip: '暂停下载',
               icon: const Icon(Icons.pause_rounded, size: 20),
-              onPressed: cancelling || pausing ? null : () => pause(context),
+              onPressed: cancelling || pausing
+                  ? null
+                  : () => pauseDownload(context, row),
             ),
           if (failed || paused)
             IconButton(
@@ -540,7 +522,7 @@ class _DownloadRow extends StatelessWidget {
               icon: Icon(
                 paused ? Icons.play_arrow_rounded : Icons.refresh_rounded,
               ),
-              onPressed: () => retry(context),
+              onPressed: () => retryDownload(context, row),
             ),
           IconButton(
             tooltip: failed ? '移除任务并删除下载进度' : '取消下载',

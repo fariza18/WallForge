@@ -1,13 +1,11 @@
 package com.wallforge
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import io.flutter.plugin.common.MethodCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -18,12 +16,15 @@ internal class VideoWallpaperController(
 ) {
     private val app = context.applicationContext
     private val store = VideoWallpaperStore(app)
-    private val modeStore = WallpaperModeStore(app)
+    private val targets = WallpaperTargets(app)
 
-    fun get(): Map<String, Any> {
-        val config = store.get()
+    fun get(call: MethodCall): Map<String, Any> {
+        val active = targets.active()
+        val path = call.argument<String>("path")
+        val match = active.firstOrNull { it.video?.path == path && it.video != null }
+            ?: active.firstOrNull { it.video != null } ?: active.firstOrNull()
+        val config = match?.video ?: store.get()
         val selected = config.takeIf { it.selected }
-        val active = isActive()
         return mapOf(
             "id" to selected?.id.orEmpty(),
             "path" to selected?.path.orEmpty(),
@@ -32,8 +33,9 @@ internal class VideoWallpaperController(
             "cropX" to config.cropX.toDouble(),
             "cropY" to config.cropY.toDouble(),
             "rotation" to config.rotation,
-            "active" to active,
-            "activeType" to if (active) modeStore.current() else "",
+            "active" to (match != null),
+            "activeType" to match?.kind.orEmpty(),
+            "screens" to (match?.screens ?: 0),
         )
     }
 
@@ -55,32 +57,17 @@ internal class VideoWallpaperController(
             ?: if (sameVideo) current.cropY else 0.5f
         val rotation = call.argument<Number>("rotation")?.toInt()?.also(::requireRotation)
             ?: if (sameVideo) current.rotation else 0
-        val previous = current
-        val previousMode = modeStore.current()
-        store.set(VideoWallpaperConfig(id, path, scaling, muted, cropX, cropY, rotation))
-        modeStore.set(WallpaperMode.VIDEO)
+        val choice = WallpaperChoice(video = VideoWallpaperConfig(id, path, scaling, muted, cropX, cropY, rotation))
         AppLog.write(Diagnostic(Event.WALLPAPER_SET))
 
         return suspendCancellableCoroutine { continuation ->
-            val settled = AtomicBoolean(false)
-            val rollback = {
-                if (settled.compareAndSet(false, true)) {
-                    store.set(previous)
-                    modeStore.set(previousMode)
-                }
-            }
-            continuation.invokeOnCancellation { rollback() }
             try {
-                if (!picker.open(ComponentName(app, UnifiedWallpaperService::class.java)) { accepted ->
-                        if (!accepted) rollback()
-                        else settled.set(true)
+                if (!picker.open(choice) { accepted ->
                         if (continuation.isActive) continuation.resume(accepted)
                     }) {
-                    rollback()
                     continuation.resume(false)
                 }
             } catch (error: Throwable) {
-                rollback()
                 continuation.resumeWithException(error)
             }
         }
@@ -95,7 +82,13 @@ internal class VideoWallpaperController(
         if (scaling == null && muted == null && cropX == null && cropY == null && rotation == null) {
             throw UserFailure("壁纸设置无效")
         }
-        if (store.update(scaling, muted, cropX, cropY, rotation) == null) throw UserFailure("请先选择视频壁纸")
+        val path = call.argument<String>("path") ?: store.get().path ?: throw UserFailure("请先选择视频壁纸")
+        if (store.get().path == path) store.update(scaling, muted, cropX, cropY, rotation)
+        targets.update { choice ->
+            val old = choice.video?.takeIf { it.path == path } ?: return@update choice
+            WallpaperChoice(video = old.copy(scaling = scaling ?: old.scaling, muted = muted ?: old.muted,
+                cropX = cropX ?: old.cropX, cropY = cropY ?: old.cropY, rotation = rotation ?: old.rotation))
+        }
     }
 
     private fun requireScaling(value: String) {
@@ -109,10 +102,5 @@ internal class VideoWallpaperController(
     private fun requireRotation(value: Int) {
         if (value !in setOf(0, 90, 180, 270)) throw UserFailure("壁纸方向无效")
     }
-
-    private fun isActive(): Boolean = isLiveWallpaperActive(
-        app,
-        ComponentName(app, UnifiedWallpaperService::class.java),
-    )
 
 }

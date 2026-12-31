@@ -13,6 +13,7 @@ class WebWallpaperSettingsSection extends StatelessWidget {
     required this.zoom,
     required this.networkMode,
     required this.muted,
+    required this.tapEnabled,
     required this.supportsParallax,
     required this.supportsAudio,
     required this.gyroAvailable,
@@ -27,6 +28,7 @@ class WebWallpaperSettingsSection extends StatelessWidget {
     required this.onZoomCommitted,
     required this.onNetworkModeChanged,
     required this.onMutedChanged,
+    required this.onTapEnabledChanged,
     required this.onGyroParallaxChanged,
     required this.onGyroSensitivityPreview,
     required this.onGyroSensitivityCommitted,
@@ -42,6 +44,7 @@ class WebWallpaperSettingsSection extends StatelessWidget {
   final double zoom;
   final String networkMode;
   final bool muted;
+  final bool tapEnabled;
   final bool supportsParallax;
   final bool supportsAudio;
   final bool gyroAvailable;
@@ -56,6 +59,7 @@ class WebWallpaperSettingsSection extends StatelessWidget {
   final ValueChanged<double> onZoomCommitted;
   final ValueChanged<String> onNetworkModeChanged;
   final ValueChanged<bool> onMutedChanged;
+  final ValueChanged<bool> onTapEnabledChanged;
   final ValueChanged<bool> onGyroParallaxChanged;
   final ValueChanged<double> onGyroSensitivityPreview;
   final ValueChanged<double> onGyroSensitivityCommitted;
@@ -180,6 +184,19 @@ class WebWallpaperSettingsSection extends StatelessWidget {
             onChanged: disabled ? null : onMutedChanged,
           ),
         ),
+        WallpaperSettingRow(
+          leading: Icon(
+            Icons.touch_app_outlined,
+            size: 18,
+            color: tapEnabled ? colors.primary : colors.onSurfaceVariant,
+          ),
+          label: '点击互动',
+          control: Switch.adaptive(
+            value: tapEnabled,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: disabled ? null : onTapEnabledChanged,
+          ),
+        ),
         if (supportsParallax)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -302,6 +319,11 @@ class WebWallpaperSettingsSection extends StatelessWidget {
                 : (enabled) =>
                       onNetworkModeChanged(enabled ? 'trusted' : 'off'),
           ),
+        ),
+        Text(
+          '联网后，壁纸可与外部服务器通信。请只为信任的作品开启。',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: colors.onSurfaceVariant),
         ),
         if (networkMode != 'off')
           WallpaperSettingRow(

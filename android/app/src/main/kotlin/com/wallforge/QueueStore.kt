@@ -99,7 +99,7 @@ internal class QueuePersistence(private val scope: CoroutineScope) {
         val (partials, saved) = withContext(io) {
             val partials = runCatching { library.unfinished() + scenes.unfinished() + web.unfinished() }
                 .onFailure { AppLog.record(Event.RESUME, it) }
-            val saved = runCatching { store.load(library::contains, scenes::contains, web::contains) }
+            val saved = runCatching { store.load(library::contains, scenes::contains, web::downloadComplete) }
                 .onFailure { AppLog.record(Event.QUEUE_RESTORE, it) }
             partials.getOrNull() to saved.getOrNull().orEmpty()
         }

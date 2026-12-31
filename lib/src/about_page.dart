@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'about_info.dart';
 import 'licenses_page.dart';
 import 'log_page.dart';
 import 'services/app_update.dart';
@@ -232,6 +233,17 @@ class _AboutPageState extends State<AboutPage> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    Widget entry(String title, IconData icon, WidgetBuilder page) => ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Icon(icon, size: 22, color: colors.onSurfaceVariant),
+      title: Text(title),
+      trailing: Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+      onTap: () {
+        _dismissTopNotice();
+        Navigator.push<void>(context, MaterialPageRoute(builder: page));
+      },
+    );
+
     Widget card(Widget child) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Material(
@@ -306,29 +318,11 @@ class _AboutPageState extends State<AboutPage> {
                     },
                   ),
                   const Divider(height: 1, indent: 54, endIndent: 16),
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 2,
-                    ),
-                    leading: Icon(
-                      Icons.article_outlined,
-                      size: 22,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    title: const Text('软件日志'),
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    onTap: () {
-                      _dismissTopNotice();
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const LogPage()),
-                      );
-                    },
-                  ),
+                  entry('意见反馈', Icons.chat_bubble_outline_rounded, (_) => const FeedbackPage()),
+                  const Divider(height: 1, indent: 54, endIndent: 16),
+                  entry('使用声明', Icons.policy_outlined, (_) => const UsageNoticePage()),
+                  const Divider(height: 1, indent: 54, endIndent: 16),
+                  entry('软件日志', Icons.article_outlined, (_) => const LogPage()),
                   const Divider(height: 1, indent: 54, endIndent: 16),
                   ListTile(
                     contentPadding: const EdgeInsets.symmetric(

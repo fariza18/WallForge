@@ -67,6 +67,11 @@ class DownloadService : Service() {
         if (worker?.isActive == true) return START_NOT_STICKY
         val first = queue.current
         if (first == null) {
+            // An immediate pause or cancellation can empty the queue before the service starts.
+            startForeground(noticeId, Notification.Builder(this, channel)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("下载已停止").setShowWhen(false).setOnlyAlertOnce(true).build())
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -260,31 +265,14 @@ class DownloadService : Service() {
     private suspend fun download(task: DownloadTask) {
         val app = applicationContext
         runtime.awaitCleanup(task.id)
-        withContext(Dispatchers.IO) { DownloadFolder(app).requireWritable(task.type) }
-        val library = VideoLibrary(app)
-        val scenes = SceneLibrary(app)
-        val complete = withContext(Dispatchers.IO) {
-            when (task.type) {
-                DownloadType.VIDEO -> library.contains(task.id)
-                DownloadType.SCENE -> scenes.contains(task.id)
-                DownloadType.WEB -> WebLibrary(app).contains(task.id)
-            }
+        val (library, scenes, web) = withContext(Dispatchers.IO) {
+            DownloadFolder(app).requireWritable(task.type)
+            Triple(VideoLibrary(app), SceneLibrary(app), WebLibrary(app))
         }
-        if (complete) {
-            withContext(Dispatchers.IO) {
-                when (task.type) {
-                    DownloadType.SCENE -> scenes.ensureCustomLocation(task.id)
-                    DownloadType.WEB -> WebLibrary(app).ensureCustomMirror(task.id)
-                    DownloadType.VIDEO -> Unit
-                }
-            }
-            return
-        }
-        transfer(task, library, scenes)
-        task.cover?.let { cover -> withContext(Dispatchers.IO) { library.saveCover(task.id, cover) } }
+        task.downloadOrReuse(library, scenes, web) { transfer(task, library, scenes, web) }
     }
 
-    private suspend fun transfer(task: DownloadTask, library: VideoLibrary, scenes: SceneLibrary) {
+    private suspend fun transfer(task: DownloadTask, library: VideoLibrary, scenes: SceneLibrary, web: WebLibrary) {
         val app = applicationContext
         task.log(Diagnostic(Event.SESSION, network = network()))
         task.route = route()
@@ -348,7 +336,9 @@ class DownloadService : Service() {
                 when (task.type) {
                     DownloadType.VIDEO -> library.install(task.id, task.title, saving, task.resolution, ::transferFiles)
                     DownloadType.SCENE -> scenes.install(task.id, task.title, saving, ::transferFiles)
-                    DownloadType.WEB -> WebLibrary(app).install(task.id, task.title, saving, ::transferFiles)
+                    DownloadType.WEB -> web.install(
+                        task.id, task.title, saving, localReady = { task.saveWebCover(library) }, write = ::transferFiles,
+                    )
                 }
                 // Cancellation on the return to Main cannot undo a file already in the library.
                 task.published = true
@@ -378,6 +368,33 @@ class DownloadService : Service() {
         worker?.cancel()
         super.onDestroy()
     }
+}
+
+internal fun DownloadTask.saveWebCover(library: VideoLibrary) {
+    markWebReady()?.let { library.saveCover(id, it) }
+}
+
+internal suspend fun DownloadTask.downloadOrReuse(
+    library: VideoLibrary,
+    scenes: SceneLibrary,
+    web: WebLibrary,
+    transfer: suspend () -> Unit,
+) {
+    val local = withContext(Dispatchers.IO) {
+        when (type) {
+            DownloadType.VIDEO -> library.contains(id)
+            DownloadType.SCENE -> scenes.contains(id).also { if (it) scenes.ensureCustomLocation(id) }
+            DownloadType.WEB -> web.contains(id).also { exists ->
+                if (exists) {
+                    saveWebCover(library)
+                    published = web.ensureCustomMirror(id)
+                }
+            }
+        }
+    }
+    if (local) return
+    transfer()
+    cover?.let { path -> withContext(Dispatchers.IO) { library.saveCover(id, path) } }
 }
 
 internal fun DownloadTask.noticeText(percent: Int): String {

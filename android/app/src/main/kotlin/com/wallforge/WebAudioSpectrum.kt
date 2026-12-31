@@ -23,10 +23,11 @@ internal class WebAudioSpectrum(
     @Volatile private var destroyed = false
     @Volatile private var state = "off"
     private var phase = Random.nextDouble(0.0, Math.PI * 2)
+    private var intervalMs = 33L
     private val emit = object : Runnable {
         override fun run() {
             if (!enabled || destroyed) return
-            phase += .17
+            phase += .17 * intervalMs / 33
             val sweep = ((phase * 7).toInt() and 63)
             val bins = FloatArray(128) { index ->
                 val band = index and 63
@@ -37,12 +38,13 @@ internal class WebAudioSpectrum(
             }
             synchronized(lock) { publishState("simulated") }
             onBins(bins)
-            handler.postDelayed(this, 33L)
+            handler.postDelayed(this, intervalMs)
         }
     }
 
-    fun setEnabled(value: Boolean) {
+    fun setEnabled(value: Boolean, powerSave: Boolean = false) {
         if (destroyed) return
+        intervalMs = 1000L / frequency(powerSave)
         if (!value) {
             if (enabled) {
                 enabled = false
@@ -78,6 +80,7 @@ internal class WebAudioSpectrum(
 
     companion object {
         private val states = WebSpectrumStates()
+        fun frequency(powerSave: Boolean) = if (powerSave) 15 else 30
         fun clearStatus() { states.clear() }
         fun status(context: Context, enabled: Boolean): String = when {
             !enabled -> { states.clear(); "off" }

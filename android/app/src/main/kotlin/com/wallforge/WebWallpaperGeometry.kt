@@ -103,6 +103,24 @@ internal fun zoomWebWallpaper(
             (focusY - height / 2.0) * config.scale))
 }
 
+// Undo the child placement, rotation and crop used by WallpaperContentLayout.
+internal fun WebWallpaperGeometry.tapPoint(
+    x: Float, y: Float, width: Int, height: Int,
+): Pair<Double, Double>? {
+    if (x < 0 || y < 0 || x >= width || y >= height) return null
+    val centerX = (layout.virtualWidth - layout.contentWidth) / 2 + layout.contentWidth * .5
+    val centerY = (layout.virtualHeight - layout.contentHeight) / 2 + layout.contentHeight * .5
+    val (dx, dy) = rotateWallpaperPoint(
+        x.toDouble() * layout.virtualWidth / width - centerX - translationX,
+        y.toDouble() * layout.virtualHeight / height - centerY - translationY,
+        (360 - layout.viewRotation.toInt()) % 360,
+    )
+    val u = .5 + dx / (layout.contentWidth * contentScale)
+    val v = .5 + dy / (layout.contentHeight * contentScale)
+    if (u !in 0.0..1.0 || v !in 0.0..1.0) return null
+    return u to v
+}
+
 private fun rotateWallpaperPoint(x: Double, y: Double, rotation: Int) = when (rotation) {
     90 -> -y to x
     180 -> -x to -y

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/about_info.dart';
 import 'src/filters.dart';
 import 'src/layout_settings.dart';
 import 'src/licenses_page.dart';
@@ -19,15 +20,17 @@ Future<void> main() async {
     ..maximumSize = 160
     ..maximumSizeBytes = 64 << 20;
   startBridge();
-  final (_, _, startup) = await (
+  final (_, _, startup, accepted) = await (
     loadThemeMode(),
     loadBrowseLayoutSettings(),
     loadBrowseStartup(),
+    checkUsageNotice(),
   ).wait;
   runApp(
     WallForgeApp(
       saved: startup.filters,
       initialBrowseSource: startup.browseSource,
+      accepted: accepted,
     ),
   );
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -37,7 +40,13 @@ Future<void> main() async {
 }
 
 class WallForgeApp extends StatelessWidget {
-  const WallForgeApp({super.key, this.saved, this.initialBrowseSource});
+  const WallForgeApp({
+    super.key,
+    this.saved,
+    this.initialBrowseSource,
+    required this.accepted,
+  });
+  final bool accepted;
   final BrowseFilters? saved;
   final String? initialBrowseSource;
   @override
@@ -62,9 +71,12 @@ class WallForgeApp extends StatelessWidget {
           child: child!,
         );
       },
-      home: WorkshopHomePage(
-        saved: saved,
-        initialBrowseSource: initialBrowseSource,
+      home: UsageNoticeGate(
+        accepted: accepted,
+        child: WorkshopHomePage(
+          saved: saved,
+          initialBrowseSource: initialBrowseSource,
+        ),
       ),
     ),
   );

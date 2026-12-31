@@ -16,6 +16,7 @@ class VideoLibrary private constructor(
     cacheDir: File,
     private val wallpaperStore: VideoWallpaperStore?,
     private val modernLayout: Boolean,
+    private val targets: WallpaperTargets? = null,
 ) {
     constructor(externalFiles: File?, internalFiles: File) :
         this(externalFiles, internalFiles, null, internalFiles.resolve("cache"), null, false)
@@ -25,7 +26,7 @@ class VideoLibrary private constructor(
         this(externalFiles, internalFiles, null, internalFiles.resolve("cache"), wallpaperStore, false)
     constructor(context: Context) :
         this(context.getExternalFilesDir(null), context.filesDir, DownloadFolder(context), context.cacheDir,
-            VideoWallpaperStore(context), true)
+            VideoWallpaperStore(context), true, WallpaperTargets(context))
 
     companion object {
         private val coversLock = Any()
@@ -133,14 +134,14 @@ class VideoLibrary private constructor(
     }
 
     internal fun orderedEntries(): List<DownloadedLibraryEntry> {
-        val selected = wallpaperStore?.get()
+        val selected = videoSelections()
         val entries = downloadFolder?.listEntries().orEmpty()
             .associateByTo(mutableMapOf()) { it.row.getValue("id") as String }
         for (root in roots) {
             for (folder in root.listFiles().orEmpty()) {
                 val id = folder.name
                 val video = movie(folder) ?: continue
-                if (id in entries && (id != selected?.id || video.absolutePath != selected.path)) continue
+                if (id in entries && selected.none { it.id == id && it.path == video.absolutePath }) continue
                 entries[id] = DownloadedLibraryEntry(
                     mapOf(
                         "id" to id,
@@ -221,15 +222,23 @@ class VideoLibrary private constructor(
         rebindWallpaperAfterDelete(id, path)
     }
 
+    private fun videoSelections() = listOfNotNull(
+        wallpaperStore?.get(), targets?.selected(HOME_SCREEN)?.video, targets?.selected(LOCK_SCREEN)?.video,
+    )
+
     private fun rebindWallpaperAfterDelete(id: String, deletedPath: String) {
         val store = wallpaperStore ?: return
-        val current = store.get()
-        if (current.id != id || current.path != deletedPath) return
+        if (videoSelections().none { it.id == id && it.path == deletedPath }) return
         val replacement = runCatching {
             list().firstOrNull { it["id"] == id }?.get("path") as? String
         }.getOrNull()
         if (replacement != null) store.replacePathIfMatches(id, deletedPath, replacement)
         else if (runCatching { !contains(id) }.getOrDefault(false)) store.clearIfMatches(id, deletedPath)
+        else return
+        targets?.update { choice ->
+            val current = choice.video?.takeIf { it.id == id && it.path == deletedPath } ?: return@update choice
+            WallpaperChoice(video = if (replacement == null) VideoWallpaperConfig() else current.copy(path = replacement))
+        }
     }
 
     private fun deleteFile(id: String, path: String) {

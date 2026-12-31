@@ -43,6 +43,7 @@ internal class ContentFetch(
     private val labels: NodeLabels = NodeLabels(),
     private val waitToRetry: suspend (Long) -> Unit = { delay(it + kotlin.random.Random.nextLong(250)) },
     private val nanoTime: () -> Long = System::nanoTime,
+    private val httpsGrantTimeoutMs: Long = 10_000L,
     private val authorize: suspend (String) -> NodeGrant,
 ) {
     private val grants = ConcurrentHashMap<Pair<String, Boolean>, NodeGrant>()
@@ -58,15 +59,14 @@ internal class ContentFetch(
         grants[key]?.takeUnless { it.expired() }?.let { return@withLock it }
         trace(Diagnostic(Event.CDN_GRANT, stage = stage, node = node, status = status))
         val (host, local) = key
-        val result = if (local) {
-            try {
-                withTimeoutOrNull(4_000) { authorize(host) } ?: throw SocketTimeoutException()
-            } catch (e: Exception) {
-                currentCoroutineContext().ensureActive()
-                if (e is UserFailure || e is IOException || e is SteamLinkLost) throw e
-                throw IOException("节点授权暂不可用", e)
-            }
-        } else authorize(host)
+        val result = try {
+            withTimeoutOrNull(if (local) 4_000L else httpsGrantTimeoutMs) { authorize(host) }
+                ?: throw SocketTimeoutException()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!local || e is UserFailure || e is IOException || e is SteamLinkLost) throw e
+            throw IOException("节点授权暂不可用", e)
+        }
         if (result.host != host || local && (result.expiresAtMillis <= nowMillis() || result.token.isBlank())) {
             throw InvalidNodeGrant()
         }

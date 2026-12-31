@@ -12,12 +12,25 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal fun movieBrightness(value: Int, maximum: Int): Double {
+    val scale = maximum.takeIf { it > 0 } ?: 255
+    // Without a matching scale, a vendor value above 255 is not evidence of full brightness.
+    return if (value in 0..scale) value.toDouble() / scale else 0.5
+}
+
 internal class MovieWindow(private val activity: Activity) {
     private val window get() = activity.window
     private var active = false
     private var brightness = -1f
     private var preference = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var entryOrientation = Configuration.ORIENTATION_PORTRAIT
+    private val brightnessMaximum by lazy {
+        val resources = activity.resources
+        runCatching {
+            val id = resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+            if (id == 0) 255 else resources.getInteger(id)
+        }.getOrDefault(255)
+    }
 
     suspend fun fullscreen(enabled: Boolean) {
         if (enabled) {
@@ -74,8 +87,8 @@ internal class MovieWindow(private val activity: Activity) {
             if (value != null) setBrightness(value.coerceIn(.01, 1.0).toFloat())
             val current = window.attributes.screenBrightness
             if (current >= 0) return current.toDouble()
-            return Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                .coerceIn(0, 255) / 255.0
+            val system = Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+            return movieBrightness(system, brightnessMaximum)
         }
         val audio = activity.getSystemService(AudioManager::class.java)
         val stream = AudioManager.STREAM_MUSIC

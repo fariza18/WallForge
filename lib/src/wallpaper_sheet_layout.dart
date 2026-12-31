@@ -1,16 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'models/workshop_item.dart';
+import 'wallpaper_sheet_header.dart';
 
 class WallpaperSheetLayout extends StatelessWidget {
   const WallpaperSheetLayout({
     super.key,
     required this.item,
+    required this.busy,
     required this.type,
     required this.icon,
     required this.active,
     required this.activeType,
     this.currentActive = false,
+    this.screens = 0,
     required this.preview,
     required this.actions,
     required this.settings,
@@ -19,11 +22,13 @@ class WallpaperSheetLayout extends StatelessWidget {
   });
 
   final Map item;
+  final bool busy;
   final String type;
   final IconData icon;
   final bool active;
   final String activeType;
   final bool currentActive;
+  final int screens;
   final Widget preview;
   final Widget actions;
   final List<Widget> settings;
@@ -38,7 +43,12 @@ class WallpaperSheetLayout extends StatelessWidget {
     final previewHeight = (screen.height * 0.22).clamp(112.0, 168.0);
     final isCurrent = active && currentActive;
     final statusLabel = isCurrent
-        ? '正在桌面使用'
+        ? switch (screens) {
+            1 => '主屏使用中',
+            2 => '锁屏使用中',
+            3 => '主屏和锁屏使用中',
+            _ => '正在桌面使用',
+          }
         : active
         ? activeType == 'web'
               ? '当前桌面为其他网页'
@@ -64,160 +74,133 @@ class WallpaperSheetLayout extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Material(
-                color: colors.surfaceContainer,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: 148,
-                          maxHeight: previewHeight,
-                        ),
-                        child: AspectRatio(
-                          aspectRatio: aspect,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF121318),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: colors.outlineVariant,
-                                width: 1,
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: preview,
-                          ),
+              WallpaperSheetCard(
+                item: item,
+                busy: busy,
+                preview: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 148,
+                    maxHeight: previewHeight,
+                  ),
+                  child: AspectRatio(
+                    aspectRatio: aspect,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF121318),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: colors.outlineVariant,
+                          width: 1,
                         ),
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      clipBehavior: Clip.antiAlias,
+                      child: preview,
+                    ),
+                  ),
+                ),
+                metadata: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            Icon(
+                              icon,
+                              size: 12,
+                              color: colors.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 3),
                             Text(
-                              item['title'] as String? ?? '',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w700,
-                                height: 1.25,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.primaryContainer,
-                                    borderRadius: BorderRadius.circular(99),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        icon,
-                                        size: 12,
-                                        color: colors.onPrimaryContainer,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        type,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: colors.onPrimaryContainer,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (sizeBytes > 0)
-                                  Text(
-                                    formatMB(sizeBytes),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: colors.onSurfaceVariant,
-                                    ),
-                                  ),
-                                if (resolution.isNotEmpty)
-                                  Text(
-                                    resolution,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: colors.onSurfaceVariant,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isCurrent
-                                    ? colors.primaryContainer
-                                    : colors.surface,
-                                borderRadius: BorderRadius.circular(10),
-                                border: isCurrent
-                                    ? null
-                                    : Border.all(
-                                        color: colors.outlineVariant,
-                                        width: 0.8,
-                                      ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    isCurrent
-                                        ? Icons.check_circle_rounded
-                                        : Icons.wallpaper_rounded,
-                                    size: 14,
-                                    color: isCurrent
-                                        ? colors.primary
-                                        : colors.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      statusLabel,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        height: 1.25,
-                                        color: isCurrent
-                                            ? colors.onPrimaryContainer
-                                            : colors.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              type,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onPrimaryContainer,
                               ),
                             ),
                           ],
                         ),
                       ),
+                      if (sizeBytes > 0)
+                        Text(
+                          formatMB(sizeBytes),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      if (resolution.isNotEmpty)
+                        Text(
+                          resolution,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
                     ],
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isCurrent
+                          ? colors.primaryContainer
+                          : colors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: isCurrent
+                          ? null
+                          : Border.all(
+                              color: colors.outlineVariant,
+                              width: 0.8,
+                            ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isCurrent
+                              ? Icons.check_circle_rounded
+                              : Icons.wallpaper_rounded,
+                          size: 14,
+                          color: isCurrent
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            statusLabel,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                              color: isCurrent
+                                  ? colors.onPrimaryContainer
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               actions,

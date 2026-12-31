@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'movie_controls.dart';
+import 'movie_playlist.dart';
 import 'services/app_log.dart';
 import 'services/bridge.dart';
 import 'theme.dart';
@@ -29,12 +30,14 @@ class MoviePage extends StatefulWidget {
 }
 
 class _MovieState extends State<MoviePage> {
+  late Map movie = widget.movie;
   VideoController? controller;
   StreamSubscription<String>? errors;
   StreamSubscription<Duration>? restorePosition;
   String? error;
   PlaybackMode playbackMode = PlaybackMode.standard;
   bool exiting = false;
+  bool wallpaperOpen = false;
   bool exitReady = false;
   bool orientationRestoreAttempted = false;
   bool orientationRestored = false;
@@ -102,20 +105,20 @@ class _MovieState extends State<MoviePage> {
         await player.setRate(previous.rate);
       }
       if (mounted && controller?.player == player && error == null) {
-        final path = widget.movie['path'] as String;
+        final path = movie['path'] as String;
         await logOperation(
           LogEvent.openVideo,
           () => player.open(
             Media(
               path.startsWith('content://') ? path : Uri.file(path).toString(),
             ),
-            play: !inBackground && (previous?.playing ?? true),
+            play: !inBackground && !wallpaperOpen && (previous?.playing ?? true),
           ),
         );
         // Video may have received the background event before open started playback.
         if (mounted &&
             controller?.player == player &&
-            inBackground &&
+            (inBackground || wallpaperOpen) &&
             player.state.playing) {
           await player.pause();
         }
@@ -127,19 +130,46 @@ class _MovieState extends State<MoviePage> {
     }
   }
 
-  Future<void> changePlaybackMode(PlaybackMode mode) async {
+  Future<void> chooseMovie() async {
+    if (exiting) return;
+    final next = await showMoviePlaylist(context, movie['path']);
+    if (next == null || next['path'] == movie['path']) return;
+    await changePlaybackMode(playbackMode, nextMovie: next);
+  }
+
+  Future<void> configureWallpaper() async {
+    final player = controller?.player;
+    if (player == null || exiting || wallpaperOpen) return;
+    wallpaperOpen = true;
+    final resume = player.state.playing;
+    try {
+      if (resume) await player.pause();
+      if (!mounted || exiting || controller?.player != player) return;
+      await showVideoWallpaperSheet(context, movie);
+    } finally {
+      wallpaperOpen = false;
+      if (resume && mounted && !exiting && !inBackground &&
+          error == null && controller?.player == player) {
+        await player.play();
+      }
+    }
+  }
+
+  Future<void> changePlaybackMode(PlaybackMode mode, {Map? nextMovie}) async {
     final previous = controller;
-    if (!mounted || previous == null) return;
+    if (!mounted || exiting || previous == null) return;
     final state = previous.player.state;
-    final resume = error == null && state.duration > Duration.zero
+    final resume =
+        nextMovie == null && error == null && state.duration > Duration.zero
         ? state
         : null;
     setState(() => controller = null);
     await restorePosition?.cancel();
     await errors?.cancel();
     await previous.player.dispose();
-    if (!mounted) return;
+    if (!mounted || exiting) return;
     setState(() {
+      if (nextMovie != null) movie = nextMovie;
       playbackMode = mode;
       error = null;
       createPlayer(previous: resume);
@@ -178,13 +208,13 @@ class _MovieState extends State<MoviePage> {
   Widget build(BuildContext context) {
     final active = controller;
     void external() =>
-        command(context, 'playExternal', {'path': widget.movie['path']});
+        command(context, 'playExternal', {'path': movie['path']});
     final header = MovieHeader(
-      title: widget.movie['title'] as String,
-      resolution: widget.movie['resolution'] as String?,
+      title: movie['title'] as String,
+      resolution: movie['resolution'] as String?,
       mode: playbackMode,
       onMode: active == null ? null : changePlaybackMode,
-      onWallpaper: () => showVideoWallpaperSheet(context, widget.movie),
+      onWallpaper: active == null ? null : configureWallpaper,
     );
     final guardAtPage = active == null || error != null;
     return PopScope(
@@ -214,6 +244,7 @@ class _MovieState extends State<MoviePage> {
                     player: active.player,
                     header: header,
                     onExternal: external,
+                    onPlaylist: chooseMovie,
                     onExit: () => unawaited(exitMovie()),
                     exitReady: exitReady,
                   ),
@@ -248,6 +279,13 @@ class _MovieState extends State<MoviePage> {
                                         TextButton(
                                           onPressed: external,
                                           child: const Text('用其他播放器打开'),
+                                        ),
+                                        TextButton.icon(
+                                          onPressed: chooseMovie,
+                                          icon: const Icon(
+                                            Icons.playlist_play_rounded,
+                                          ),
+                                          label: const Text('视频列表'),
                                         ),
                                       ],
                                     ),

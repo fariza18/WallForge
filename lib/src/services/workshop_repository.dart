@@ -64,30 +64,90 @@ class WorkshopRepository {
     }
   }
 
+  static Future<List<Map>> _publishedFiles(
+    Dio dio,
+    List<String> ids, {
+    CancelToken? token,
+  }) async {
+    final result = await dio.post<Map<String, dynamic>>(
+      'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/',
+      cancelToken: token,
+      options: Options(contentType: Headers.formUrlEncodedContentType),
+      data: {
+        'itemcount': ids.length,
+        for (final (index, id) in ids.indexed) 'publishedfileids[$index]': id,
+      },
+    );
+    final entries = result.data?['response']?['publishedfiledetails'] as List?;
+    return [
+      for (final row in entries?.whereType<Map>() ?? const <Map>[])
+        if (row['result'] == 1 &&
+            row['consumer_app_id'] == 431960 &&
+            ids.contains('${row['publishedfileid']}'))
+          row,
+    ];
+  }
+
+  Future<WorkshopItem?> lookupItem(String id, CancelToken token) async {
+    final row = (await _publishedFiles(_dio, [id], token: token)).firstOrNull;
+    if (row == null) return null;
+    return WorkshopItem.fromSteam({
+      ...Map<String, dynamic>.from(row),
+      'short_description': row['description'],
+    }, const {});
+  }
+
   static Future<Map<String, String>> previewUrls(List<String> ids) async {
     final dio = _newDio();
     try {
-      final result = await dio.post<Map<String, dynamic>>(
-        'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/',
-        options: Options(contentType: Headers.formUrlEncodedContentType),
-        data: {
-          'itemcount': ids.length,
-          for (final (index, id) in ids.indexed) 'publishedfileids[$index]': id,
-        },
-      );
-      final entries =
-          result.data?['response']?['publishedfiledetails'] as List?;
       return {
-        for (final row in entries?.whereType<Map>() ?? const <Map>[])
-          if (row['result'] == 1 &&
-              row['consumer_app_id'] == 431960 &&
-              ids.contains('${row['publishedfileid']}') &&
-              row['preview_url'] is String)
+        for (final row in await _publishedFiles(dio, ids))
+          if (row['preview_url'] is String)
             '${row['publishedfileid']}': row['preview_url'] as String,
       };
     } finally {
       dio.close();
     }
+  }
+
+  Future<Map> _steamPage(String method, Map args, CancelToken token) async {
+    if (token.isCancelled) throw token.cancelError!;
+    final id = ++_nextQuery;
+    var pending = true;
+    unawaited(
+      token.whenCancel.then((_) async {
+        if (pending) {
+          await channel
+              .invokeMethod<void>('cancelWorkshopQuery', {'requestId': id})
+              .catchError((Object _) {});
+        }
+      }),
+    );
+    try {
+      final result = await channel.invokeMapMethod<String, dynamic>(method, {
+        'requestId': id,
+        ...args,
+      });
+      if (token.isCancelled) throw token.cancelError!;
+      if (result == null) {
+        throw PlatformException(code: 'WORKSHOP_NETWORK', message: '无法读取工坊作品');
+      }
+      return result;
+    } finally {
+      pending = false;
+    }
+  }
+
+  Future<Results> subscriptions(
+    int page,
+    bool byUpdate,
+    CancelToken token,
+  ) async {
+    final data = await _steamPage('workshopSubscriptions', {
+      'page': page,
+      'byUpdate': byUpdate,
+    }, token);
+    return _decodePage(data, page);
   }
 
   Future<Results> browse(
@@ -110,46 +170,16 @@ class WorkshopRepository {
         (onlineNow && !_steamFallbackToWeb) ||
         _stickySource == 'steam';
 
-    Future<Map> steam(CancelToken activeToken) async {
-      if (activeToken.isCancelled) throw activeToken.cancelError!;
-      final id = ++_nextQuery;
-      var pending = true;
-      unawaited(
-        activeToken.whenCancel.then((_) async {
-          if (pending) {
-            await channel
-                .invokeMethod<void>('cancelWorkshopQuery', {'requestId': id})
-                .catchError((Object _) {});
-          }
-        }),
-      );
-      try {
-        final result = await channel.invokeMapMethod<String, dynamic>(
-          'workshopQuery',
-          {
-            'requestId': id,
-            'query': query,
-            'page': page,
-            if (perPage != 50) 'perPage': perPage,
-            'sort': sort.key,
-            'days': sort.days,
-            'mobileOnly': filters.mobileOnly,
-            'required': required,
-            'excluded': excluded,
-          },
-        );
-        if (activeToken.isCancelled) throw activeToken.cancelError!;
-        if (result == null) {
-          throw PlatformException(
-            code: 'WORKSHOP_NETWORK',
-            message: '无法读取工坊作品',
-          );
-        }
-        return result;
-      } finally {
-        pending = false;
-      }
-    }
+    Future<Map> steam(CancelToken activeToken) => _steamPage('workshopQuery', {
+      'query': query,
+      'page': page,
+      if (perPage != 50) 'perPage': perPage,
+      'sort': sort.key,
+      'days': sort.days,
+      'mobileOnly': filters.mobileOnly,
+      'required': required,
+      'excluded': excluded,
+    }, activeToken);
 
     Future<Map> community(CancelToken webToken) =>
         logOperation(LogEvent.webQuery, () async {
@@ -281,6 +311,10 @@ class WorkshopRepository {
       if (!onlineNow) snapshot.removeListener(onLogin);
       cancelAttempts();
     }
+    return _decodePage(data, page, filters);
+  }
+
+  static Results _decodePage(Map data, int page, [Filters? filters]) {
     final creators = <String, String>{};
     for (final creator in data['creator_player_link_details'] ?? []) {
       final person = creator['public_data'];
@@ -295,7 +329,9 @@ class WorkshopRepository {
         .map(
           (e) => WorkshopItem.fromSteam(Map<String, dynamic>.from(e), creators),
         )
-        .where((item) => filters.accepts(item.tags))
+        .where(
+          (item) => filters?.accepts(item.tags) ?? types.containsKey(item.type),
+        )
         .toList();
     return (items: items, pages: (data['total_pages'] as int?) ?? page);
   }

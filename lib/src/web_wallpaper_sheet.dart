@@ -65,6 +65,7 @@ class _WebWallpaperSheet extends StatefulWidget {
 class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
     with WidgetsBindingObserver {
   Map state = {};
+  int stateRevision = 0;
   List<Map> properties = [];
   Map<String, Object> values = {};
   bool valuesDirty = false;
@@ -172,19 +173,23 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
   }
 
   Future<void> refreshState() async {
+    final revision = ++stateRevision;
     try {
       final next =
           await channel.invokeMapMethod<Object?, Object?>('webWallpaperGet', {
             'id': id,
           }) ??
           {};
-      if (mounted) setState(() => state = next);
+      if (mounted && revision == stateRevision) setState(() => state = next);
     } on PlatformException catch (e) {
-      if (mounted) setState(() => error = e.message ?? '读取设置失败');
+      if (mounted && revision == stateRevision) {
+        setState(() => error = e.message ?? '读取设置失败');
+      }
     }
   }
 
   Future<void> load() async {
+    final revision = ++stateRevision;
     try {
       final next =
           await channel.invokeMapMethod<Object?, Object?>('webWallpaperGet', {
@@ -198,7 +203,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
           [];
       if (!mounted) return;
       setState(() {
-        state = next;
+        if (revision == stateRevision) state = next;
         properties = props;
         values = {
           for (final p in props)
@@ -299,6 +304,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
           if (fps != null) draftFps = null;
           if (scale != null) draftScale = null;
           if (rotation != null) draftRotation = null;
+          stateRevision++;
           state = {
             ...state,
             'fps': ?fps,
@@ -317,6 +323,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
     double? panY,
     String? networkMode,
     bool? muted,
+    bool? tapEnabled,
     bool? gyroParallax,
     double? gyroSensitivity,
     bool? audioSpectrum,
@@ -330,6 +337,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
         'panY': ?panY,
         'networkMode': ?networkMode,
         'muted': ?muted,
+        'tapEnabled': ?tapEnabled,
         'gyroParallax': ?gyroParallax,
         'gyroSensitivity': ?gyroSensitivity,
         'audioSpectrum': ?audioSpectrum,
@@ -341,6 +349,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
           if (panX != null) draftPanX = null;
           if (panY != null) draftPanY = null;
           if (gyroSensitivity != null) draftGyroSensitivity = null;
+          stateRevision++;
           state = {
             ...state,
             'frameMode': ?frameMode,
@@ -349,6 +358,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
             'panY': ?panY,
             'networkMode': ?networkMode,
             'muted': ?muted,
+            'tapEnabled': ?tapEnabled,
             'gyroParallax': ?gyroParallax,
             'gyroSensitivity': ?gyroSensitivity,
             'audioSpectrum': ?audioSpectrum,
@@ -437,10 +447,12 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
     final compactWidth = MediaQuery.sizeOf(context).width < 360;
     return WallpaperSheetLayout(
       item: widget.item,
+      busy: busy || loading,
       type: '网页',
       icon: Icons.language_rounded,
       active: state['active'] == true,
       activeType: state['activeType'] as String? ?? '',
+      screens: state['screens'] as int? ?? 0,
       currentActive:
           state['active'] == true &&
           state['activeType'] == 'web' &&
@@ -463,6 +475,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
           zoom: currentZoom,
           networkMode: currentNetworkMode,
           muted: state['muted'] == true,
+          tapEnabled: state['tapEnabled'] == true,
           supportsParallax: supportsParallax,
           supportsAudio: supportsAudio,
           gyroAvailable: gyroAvailable,
@@ -481,6 +494,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
           onZoomCommitted: (v) => updateWorkSetting(zoom: v),
           onNetworkModeChanged: (v) => updateWorkSetting(networkMode: v),
           onMutedChanged: (v) => updateWorkSetting(muted: v),
+          onTapEnabledChanged: (v) => updateWorkSetting(tapEnabled: v),
           onGyroParallaxChanged: (v) => updateWorkSetting(gyroParallax: v),
           onGyroSensitivityPreview: (v) => setState(() {
             draftGyroSensitivity = v;

@@ -4,11 +4,23 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+private const val IV_BYTES = 12
+private const val TAG_BITS = 128
+internal class TruncatedEncryptedFile : IOException()
+
+internal fun decryptStoredFile(encrypted: ByteArray, key: () -> SecretKey): ByteArray {
+    if (encrypted.size < IV_BYTES + TAG_BITS / 8) throw TruncatedEncryptedFile()
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, encrypted, 0, IV_BYTES))
+    return cipher.doFinal(encrypted, IV_BYTES, encrypted.size - IV_BYTES)
+}
 
 class EncryptedFileStore(context: Context, name: String, private val alias: String) {
     private val file = AtomicFile(context.noBackupFilesDir.resolve(name))
@@ -44,10 +56,7 @@ class EncryptedFileStore(context: Context, name: String, private val alias: Stri
     @Synchronized
     fun read(): ByteArray? {
         if (!file.baseFile.exists()) return null
-        val encrypted = file.readFully()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, encrypted, 0, 12))
-        return cipher.doFinal(encrypted, 12, encrypted.size - 12)
+        return decryptStoredFile(file.readFully(), ::key)
     }
 
     @Synchronized

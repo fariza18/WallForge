@@ -21,6 +21,8 @@ internal class WebWallpaperRenderer(
     private val context: Context,
     private val previewId: String? = null,
     private var previewConfig: WebWallpaperConfig? = null,
+    private val liveConfig: (() -> WebWallpaperConfig)? = null,
+    private val onTapChanged: () -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val store = WebWallpaperStore(context)
@@ -33,6 +35,12 @@ internal class WebWallpaperRenderer(
     private var width = 0
     private var height = 0
     private var visible = false
+    var tapEnabled = false
+        private set(value) {
+            if (field == value) return
+            field = value
+            onTapChanged()
+        }
     private var destroyed = false
     private var renderFailures = 0
     private var previous: Triple<String, Double, String>? = null
@@ -52,7 +60,7 @@ internal class WebWallpaperRenderer(
     private val removeStore = store.observe { changedId ->
         handler.post {
             if (destroyed) return@post
-            val currentId = previewId ?: store.get().id
+            val currentId = previewId ?: currentConfig().id
             if (changedId == null || changedId == currentId || changedId == previous?.first) {
                 checkedId = null
                 render()
@@ -131,7 +139,7 @@ internal class WebWallpaperRenderer(
     private fun applySurfaceFrameRate(current: WebWallpaperConfig? = null) {
         if (Build.VERSION.SDK_INT < 30) return
         val output = surface?.takeIf { it.isValid } ?: return
-        val config = current ?: previewConfig ?: store.get()
+        val config = current ?: currentConfig()
         val effectiveFps = if (powerManager?.isPowerSaveMode == true) 30 else config.fps
         runCatching {
             output.setFrameRate(effectiveFps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
@@ -141,11 +149,24 @@ internal class WebWallpaperRenderer(
     fun updatePreviewConfig(config: WebWallpaperConfig) {
         if (previewId == null) return
         previewConfig = config
+        refresh()
+    }
+
+    private fun currentConfig() = previewConfig ?: liveConfig?.invoke() ?: store.get()
+
+    fun refresh() {
         handler.post {
             if (!destroyed) {
                 render()
             }
         }
+    }
+
+    fun tap(x: Float, y: Float) {
+        if (!tapEnabled || !visible || destroyed || !presentationVisible ||
+            !surfaceAttachedToDisplay || surface?.isValid != true) return
+        val point = contentLayout?.geometry?.tapPoint(x, y, width, height) ?: return
+        runtime?.tap(point.first, point.second)
     }
 
     fun setInteraction(active: Boolean) {
@@ -156,7 +177,7 @@ internal class WebWallpaperRenderer(
     private fun render() {
         val surface = surface?.takeIf { it.isValid } ?: return
         if (width <= 0 || height <= 0) return
-        val config = previewConfig ?: store.get()
+        val config = currentConfig()
         val id = previewId ?: config.id
         if (id == null) {
             releaseDisplay()
@@ -173,6 +194,7 @@ internal class WebWallpaperRenderer(
         if (visible) applySurfaceFrameRate(config)
         val geometry = webWallpaperGeometry(width, height, config, previewId != null)
         if (previous == Triple(id, config.scale, config.networkMode) && runtime != null) {
+            tapEnabled = config.tapEnabled
             contentLayout?.update(geometry)
             runtime?.updatePreviewConfig(config)
             runtime?.setDisplayRotation(if (previewId == null) config.rotation else 0)
@@ -207,7 +229,7 @@ internal class WebWallpaperRenderer(
                 created = WebWallpaperRuntime(
                     window.context,
                     id,
-                    previewConfig = previewConfig,
+                    previewConfig = config,
                     onPageLoaded = { renderFailures = 0 },
                     onRenderProcessGone = {
                         handler.post {
@@ -236,6 +258,7 @@ internal class WebWallpaperRenderer(
                 }
             }
             previous = Triple(id, config.scale, config.networkMode)
+            tapEnabled = config.tapEnabled
             runtime?.setVisible(visible)
         } catch (_: Exception) {
             AppLog.write(Diagnostic(Event.WEB_FAILED, Fault.PLATFORM))
@@ -244,6 +267,7 @@ internal class WebWallpaperRenderer(
     }
 
     private fun releaseDisplay() {
+        tapEnabled = false
         presentation?.dismiss()
         presentation = null
         runtime?.destroy()
@@ -275,7 +299,7 @@ internal fun wallpaperContentPixelSize(layout: WebWallpaperLayoutSpec): Pair<Int
 private class WallpaperContentLayout(
     context: android.content.Context,
     content: View,
-    private var geometry: WebWallpaperGeometry,
+    var geometry: WebWallpaperGeometry,
 ) : ViewGroup(context) {
     init {
         val (width, height) = wallpaperContentPixelSize(geometry.layout)

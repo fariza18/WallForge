@@ -52,6 +52,8 @@ internal class LogExportController(
                     mapOf("shareRequired" to false, "displayPath" to "")
                 }
                 result.success(value)
+            } catch (error: UserFailure) {
+                result.error("LOG_EXPORT", error.message, null)
             } catch (_: Exception) {
                 result.error("LOG_EXPORT", "无法导出日志", null)
             }

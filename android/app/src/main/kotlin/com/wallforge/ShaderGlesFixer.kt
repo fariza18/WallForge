@@ -3,28 +3,31 @@ package com.wallforge
 internal object ShaderGlesFixer {
     private data class Token(val text: String, val start: Int, val end: Int)
     private val integerTypes = setOf("int", "uint", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4")
-    private val compoundAssignmentParts = setOf("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>")
+    private val floatTypes = setOf("float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4")
+    private val integerOperators = setOf("%", "&", "|", "^", "<<", ">>", "~")
+    private val compoundAssignmentParts = setOf("+", "-", "*", "/") + integerOperators
+    private val identifier = Regex("[A-Za-z_]\\w*")
+    private val digits = Regex("[0-9]+")
 
     fun fix(source: String): String {
         val tokens = tokenize(source)
         if (tokens.isEmpty()) return source
         val protected = BooleanArray(source.length)
-        val integerNames = integerNames(tokens)
+        val integerNames = protectIntegerDeclarations(tokens, protected)
         protectPreprocessorLines(source, protected)
         protectGroups(tokens, protected, "[", "]")
         protectGroups(tokens, protected, "layout", ")")
         protectForLoops(tokens, protected)
-        protectIntegerDeclarations(tokens, protected)
         protectIntegerAssignments(tokens, protected, integerNames)
         protectIntegerConstructors(tokens, protected)
         protectIntegerFunctionArguments(tokens, protected, integerFunctionArguments(tokens))
         protectCaseLabels(tokens, protected)
         protectIntegerFunctionReturns(tokens, protected, integerNames)
-        protectIntegerComparisons(tokens, protected, integerNames)
+        protectIntegerOperations(tokens, protected, integerNames)
 
         val replacements = tokens.asSequence()
             .filter { token ->
-                token.text.matches(Regex("[0-9]+")) &&
+                digits.matches(token.text) &&
                     !protected[token.start] &&
                     !protected[token.end - 1]
             }
@@ -87,7 +90,7 @@ internal object ShaderGlesFixer {
                 else -> {
                     val start = index
                     val two = source.substring(index, (index + 2).coerceAtMost(source.length))
-                    index += if (two in setOf("++", "--", "<<", ">>", "&&", "||", "==", "!=", "<=", ">=")) 2 else 1
+                    index += if (two in setOf("++", "--", "<<", ">>", "&&", "||", "^^", "==", "!=", "<=", ">=")) 2 else 1
                     tokens.add(Token(source.substring(start, index), start, index))
                 }
             }
@@ -165,23 +168,36 @@ internal object ShaderGlesFixer {
         }
     }
 
-    private fun protectIntegerDeclarations(tokens: List<Token>, protected: BooleanArray) {
-        for (index in tokens.indices) {
-            if (tokens[index].text !in setOf("int", "uint")) continue
-            val name = tokens.getOrNull(index + 1) ?: continue
-            if (!name.text.matches(Regex("[A-Za-z_]\\w*"))) continue
-            var end = index + 2
-            while (end < tokens.size && tokens[end].text != ";" && tokens[end].text != "{") end++
-            if (end < tokens.size && tokens[end].text == ";") {
-                mark(protected, tokens[index].start, tokens[end].end)
+    private fun protectIntegerDeclarations(tokens: List<Token>, protected: BooleanArray): Set<String> = buildSet {
+        for (index in 0 until tokens.lastIndex) {
+            if (tokens[index].text !in integerTypes || !identifier.matches(tokens[index + 1].text)) continue
+            add(tokens[index + 1].text)
+            if (tokens.getOrNull(index + 2)?.text == "(") continue
+            var depth = 0
+            for (cursor in index + 2 until tokens.size) {
+                when (tokens[cursor].text) {
+                    "(", "[" -> depth++
+                    ")", "]" -> if (depth == 0) break else depth--
+                    "{" -> break
+                    ";" -> {
+                        mark(protected, tokens[index].start, tokens[cursor].end)
+                        break
+                    }
+                    "," -> if (depth == 0) {
+                        // A new typed function parameter is not another declarator.
+                        val name = tokens.getOrNull(cursor + 1)?.text ?: break
+                        if (!identifier.matches(name) ||
+                            tokens.getOrNull(cursor + 2)?.text !in setOf("=", "[", ",", ";")) break
+                        add(name)
+                    }
+                }
             }
         }
     }
 
     private fun protectIntegerConstructors(tokens: List<Token>, protected: BooleanArray) {
-        val integerType = Regex("(?:[iu]vec[234]|u?int)")
         for (index in 0 until tokens.lastIndex) {
-            if (integerType.matches(tokens[index].text) && tokens[index + 1].text == "(") {
+            if (tokens[index].text in integerTypes && tokens[index + 1].text == "(") {
                 var depth = 0
                 for (cursor in index + 1 until tokens.size) {
                     if (tokens[cursor].text == "(") depth++
@@ -200,7 +216,7 @@ internal object ShaderGlesFixer {
         val returnType = Regex("(?:void|bool|int|uint|float|double|[biud]?vec[234]|mat[234](?:x[234])?)")
         for (index in 1 until tokens.lastIndex) {
             if (!returnType.matches(tokens[index - 1].text) ||
-                !tokens[index].text.matches(Regex("[A-Za-z_]\\w*")) ||
+                !identifier.matches(tokens[index].text) ||
                 tokens[index + 1].text != "(") continue
             var depth = 0
             var argumentIndex = 0
@@ -226,7 +242,7 @@ internal object ShaderGlesFixer {
                         argumentIndex++
                         isIntegerArgument = false
                     }
-                    "int", "uint" -> if (depth == 0) isIntegerArgument = true
+                    in integerTypes -> if (depth == 0) isIntegerArgument = true
                 }
             }
         }
@@ -290,14 +306,6 @@ internal object ShaderGlesFixer {
         }
     }
 
-    private fun integerNames(tokens: List<Token>): Set<String> = buildSet {
-        for (index in 0 until tokens.lastIndex) {
-            if (tokens[index].text !in setOf("int", "uint")) continue
-            val name = tokens[index + 1].text
-            if (name.matches(Regex("[A-Za-z_]\\w*"))) add(name)
-        }
-    }
-
     private fun protectIntegerAssignments(
         tokens: List<Token>,
         protected: BooleanArray,
@@ -306,7 +314,9 @@ internal object ShaderGlesFixer {
         for (index in tokens.indices) {
             if (tokens[index].text != "=") continue
             var target = index - 1
-            if (target >= 0 && tokens[target].text in compoundAssignmentParts) target--
+            val compound = tokens.getOrNull(target)?.text
+            if (compound in compoundAssignmentParts) target--
+            if (tokens.getOrNull(target - 1)?.text == ".") target -= 2
             if (target >= 0 && tokens[target].text == "]") {
                 var brackets = 0
                 while (target >= 0) {
@@ -320,15 +330,15 @@ internal object ShaderGlesFixer {
                     target--
                 }
             }
-            if (!isIntegerIdentifier(tokens, target, integerNames)) continue
+            if (compound !in integerOperators && !isIntegerIdentifier(tokens, target, integerNames)) continue
 
             var end = index + 1
             var depth = 0
             while (end < tokens.size) {
                 when (tokens[end].text) {
                     "(", "[" -> depth++
-                    ")", "]" -> if (depth > 0) depth--
-                    ";", "}" -> if (depth == 0) break
+                    ")", "]" -> if (depth > 0) depth-- else break
+                    ",", ";", "}" -> if (depth == 0) break
                 }
                 end++
             }
@@ -348,31 +358,41 @@ internal object ShaderGlesFixer {
         index: Int,
         integerNames: Set<String>,
     ): Boolean {
-        if (isIntegerIdentifier(tokens, index, integerNames)) return true
+        if (isIntegerIdentifier(tokens, index, integerNames) || tokens.getOrNull(index)?.text in integerOperators) return true
         return tokens.getOrNull(index)?.text in integerTypes &&
             tokens.getOrNull(index + 1)?.text == "(" &&
             tokens.getOrNull(index - 1)?.text != "."
     }
 
-    private fun protectIntegerComparisons(
+    private fun protectIntegerOperations(
         tokens: List<Token>,
         protected: BooleanArray,
         integerNames: Set<String>,
     ) {
-        val operators = setOf("==", "!=", "<", ">", "<=", ">=")
+        val operators = setOf("==", "!=", "<", ">", "<=", ">=") + integerOperators
         for (index in tokens.indices) {
             if (tokens[index].text !in operators) continue
-            val leftStart = comparisonOperandStart(tokens, index)
+            val leftStart = if (tokens[index].text == "~") index else comparisonOperandStart(tokens, index)
             val rightEnd = comparisonOperandEnd(tokens, index)
-            val hasIntegerEvidence = (leftStart until index).any {
-                isIntegerEvidence(tokens, it, integerNames)
-            } || (index + 1 until rightEnd).any {
-                isIntegerEvidence(tokens, it, integerNames)
-            }
-            if (!hasIntegerEvidence) continue
+            if (tokens[index].text !in integerOperators &&
+                !hasIntegerOperand(tokens, leftStart, index, integerNames) &&
+                !hasIntegerOperand(tokens, index + 1, rightEnd, integerNames)) continue
             protectIntegerLiterals(tokens, leftStart, index, protected)
             protectIntegerLiterals(tokens, index + 1, rightEnd, protected)
         }
+    }
+
+    private fun hasIntegerOperand(tokens: List<Token>, start: Int, end: Int, names: Set<String>): Boolean {
+        var castDepth = 0
+        for (index in start until end) {
+            val text = tokens[index].text
+            if (text == "(" && (castDepth > 0 || tokens.getOrNull(index - 1)?.text in floatTypes)) {
+                castDepth++
+            } else if (castDepth > 0) {
+                if (text == ")") castDepth--
+            } else if (isIntegerEvidence(tokens, index, names)) return true
+        }
+        return false
     }
 
     private fun protectIntegerFunctionReturns(
@@ -381,8 +401,8 @@ internal object ShaderGlesFixer {
         integerNames: Set<String>,
     ) {
         for (index in 1 until tokens.lastIndex) {
-            if (tokens[index - 1].text !in setOf("int", "uint") ||
-                !tokens[index].text.matches(Regex("[A-Za-z_]\\w*")) ||
+            if (tokens[index - 1].text !in integerTypes ||
+                !identifier.matches(tokens[index].text) ||
                 tokens[index + 1].text != "(") continue
             var depth = 0
             var signatureEnd = -1
@@ -449,7 +469,7 @@ internal object ShaderGlesFixer {
                 "(" -> if (depth == 0) return index + 1 else depth--
                 "]" -> depth++
                 "[" -> if (depth > 0) depth--
-                ";", "{", "}", ",", "?", ":", "&&", "||",
+                ";", "{", "}", ",", "?", ":", "&&", "||", "^^",
                 "=", "==", "!=", "<", ">", "<=", ">=" ->
                     if (depth == 0) return index + 1
             }
@@ -465,7 +485,7 @@ internal object ShaderGlesFixer {
                 ")" -> if (depth == 0) return index else depth--
                 "[" -> depth++
                 "]" -> if (depth > 0) depth--
-                ";", "{", "}", ",", "?", ":", "&&", "||",
+                ";", "{", "}", ",", "?", ":", "&&", "||", "^^",
                 "=", "==", "!=", "<", ">", "<=", ">=" ->
                     if (depth == 0) return index
             }
@@ -480,7 +500,7 @@ internal object ShaderGlesFixer {
         protected: BooleanArray,
     ) {
         for (index in start until end) {
-            if (tokens[index].text.matches(Regex("[0-9]+"))) {
+            if (digits.matches(tokens[index].text)) {
                 mark(protected, tokens[index].start, tokens[index].end)
             }
         }

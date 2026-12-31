@@ -2,6 +2,7 @@ package com.wallforge
 
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
+import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import `in`.dragonbra.javasteam.steam.discovery.ServerRecord
 import `in`.dragonbra.javasteam.steam.discovery.SmartCMServerList
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOffCallback
@@ -19,9 +20,11 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -29,7 +32,11 @@ import kotlinx.coroutines.sync.withPermit
 
 internal data class ConnectionFailure(val message: String, val retryable: Boolean = true)
 
-internal class SteamLinkLost(message: String) : UserFailure(message)
+internal class SteamLinkLost(message: String, result: EResult? = null) : UserFailure(message, result)
+
+private val temporarySteamResults = setOf(
+    EResult.NoConnection, EResult.Timeout, EResult.ServiceUnavailable, EResult.TryAnotherCM,
+)
 
 // JavaSteam cancels pending jobs on disconnect, but fails jobs submitted after the disconnect.
 internal suspend fun <T> steamRequest(isReady: () -> Boolean = { true }, request: suspend () -> T): T = try {
@@ -46,9 +53,48 @@ internal suspend fun <T> steamRequest(isReady: () -> Boolean = { true }, request
 internal fun EResult.requireSuccess(message: String) {
     when (this) {
         EResult.OK -> return
-        EResult.NoConnection, EResult.Timeout, EResult.ServiceUnavailable, EResult.TryAnotherCM ->
-            throw SteamLinkLost("Steam 连接暂不可用（$this）")
-        else -> throw UserFailure("$message（$this）")
+        in temporarySteamResults -> throw SteamLinkLost("Steam 连接暂不可用（$this）", this)
+        else -> throw UserFailure("$message（$this）", this)
+    }
+}
+
+// JavaSteam runs authentication in a child future. Its failure must stop only this request,
+// not the parent coroutine that can resume a pending mobile confirmation.
+internal suspend fun <T> steamAuthRequest(
+    disconnectReason: suspend () -> UserFailure?,
+    request: suspend CoroutineScope.() -> T,
+): T = try {
+    coroutineScope(request)
+} catch (error: Exception) {
+    currentCoroutineContext().ensureActive()
+    if (error is UserFailure) throw error
+    val auth = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<AuthenticationException>().firstOrNull()
+    if (auth != null && auth.result !in temporarySteamResults) throw auth
+    disconnectReason()?.let { throw it }
+    if (auth != null) throw SteamLinkLost("Steam 身份验证暂不可用，请稍后重试", auth.result)
+    when (error) {
+        // A JavaSteam job can time out before the WebSocket notices the lost network.
+        is CancellationException -> throw SteamLinkLost("Steam 身份验证请求超时，请检查网络后重试", EResult.Timeout)
+        is AsyncJobFailedException -> throw UserFailure("Steam 未完成身份验证，请重试")
+        else -> throw error
+    }
+}
+
+// Keep the delay inside the connection deadline. A network switch can outlast the first
+// round of DNS lookups, which may all fail immediately while the radio is offline.
+internal suspend fun <T> reconnectSteam(
+    pause: suspend (Long) -> Unit = { delay(it) },
+    connect: suspend () -> T,
+): T {
+    var waitMs = 700L
+    while (true) {
+        pause(waitMs)
+        currentCoroutineContext().ensureActive()
+        try {
+            return connect()
+        } catch (_: SteamLinkLost) {
+            waitMs = (waitMs * 2).coerceAtMost(8_000L)
+        }
     }
 }
 
@@ -71,7 +117,8 @@ internal class SteamLogonState(private val route: String) {
                 else -> UserFailure("Steam 已结束会话（${msg.result}）")
             }
             is DisconnectedCallback -> failure?.asLoginError(route)
-                ?: UserFailure("Steam 客户端中断了连接（$route）")
+                ?: if (msg.isUserInitiated) UserFailure("Steam 客户端中断了连接（$route）")
+                else SteamLinkLost("Steam 连接已断开（$route）")
             else -> return
         }
         ended.complete(error)
@@ -88,7 +135,7 @@ internal fun logonFailure(result: EResult, route: String): UserFailure = when (r
     EResult.InvalidPassword, EResult.Revoked, EResult.Expired, EResult.CachedCredentialInvalid ->
         SavedLoginRejected("Steam 登录状态已失效（$result），请重新登录")
     EResult.RateLimitExceeded -> UserFailure("Steam 登录过于频繁，请稍后再试")
-    EResult.TryAnotherCM, EResult.ServiceUnavailable, EResult.NoConnection, EResult.Timeout ->
+    in temporarySteamResults ->
         SteamLinkLost("Steam 登录服务器暂不可用（$route，$result）")
     else -> UserFailure("Steam 拒绝登录（$result）")
 }

@@ -1,7 +1,6 @@
 package com.wallforge
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
@@ -28,26 +27,26 @@ internal class WebWallpaperController(
     private val picker: LiveWallpaperPicker = LiveWallpaperPicker(activity, app),
 ) {
     private val store = WebWallpaperStore(app)
-    private val modeStore = WallpaperModeStore(app)
-    private fun active(): Boolean = isLiveWallpaperActive(
-        app,
-        ComponentName(app, UnifiedWallpaperService::class.java),
-    )
+    private val targets = WallpaperTargets(app)
 
     suspend fun handle(call: MethodCall): Any? {
         val id = call.argument<String>("id").orEmpty()
         if (id.isNotEmpty() && !VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
         return when (call.method) {
             "webWallpaperGet" -> {
-                val config = store.get(id.ifEmpty { null })
+                val active = targets.active()
+                val match = active.firstOrNull { it.web?.id == id }
+                    ?: active.firstOrNull { it.web != null } ?: active.firstOrNull()
+                val config = match?.web?.takeIf { id.isEmpty() || it.id == id }
+                    ?: store.get(id.ifEmpty { null }).copy(id = match?.web?.id)
                 val library = WebLibrary(app)
                 val project = if (id.isEmpty()) null else withContext(Dispatchers.IO) {
                     readWebWallpaperProjectOrNull(library, id)
                 }
-                val active = active()
                 mapOf("id" to config.id.orEmpty(), "fps" to config.fps, "scale" to config.scale,
-                    "rotation" to config.rotation, "active" to active,
-                    "activeType" to if (active) modeStore.current() else "",
+                    "rotation" to config.rotation, "active" to (match != null),
+                    "activeType" to match?.kind.orEmpty(),
+                    "screens" to (match?.screens ?: 0),
                     "notificationAccessEnabled" to WebMediaBridge.enabled(app),
                     "gyroParallax" to config.gyroParallax, "gyroAvailable" to WebGyroParallax.available(app),
                     "gyroSensitivity" to config.gyroSensitivity,
@@ -56,6 +55,7 @@ internal class WebWallpaperController(
                     "supportsParallax" to config.supportsParallax,
                     "supportsAudio" to webAudioSupported(project, config.supportsAudio),
                     "muted" to config.muted,
+                    "tapEnabled" to config.tapEnabled,
                     "frameMode" to config.frameMode, "zoom" to config.zoom,
                     "panX" to config.panX, "panY" to config.panY, "networkMode" to config.networkMode)
             }
@@ -71,18 +71,12 @@ internal class WebWallpaperController(
             "webWallpaperSet" -> {
                 withContext(Dispatchers.IO) { WebLibrary(app).entryFile(id) }
                 val config = previewConfig(call, id)
-                store.saveWork(id, config.frameMode, config.zoom, config.panX, config.panY, config.networkMode,
-                    config.muted)
-                store.update(id, call.argument<Number>("fps")?.toInt(), call.argument<Number>("scale")?.toDouble(),
-                    call.argument<Number>("rotation")?.toInt())
-                modeStore.set(WallpaperMode.WEB)
                 AppLog.write(Diagnostic(Event.WEB_SET))
-                openPicker()
-                true
+                picker.open(WallpaperChoice(web = config))
             }
             "webWallpaperUpdate" -> {
                 val target = id.ifEmpty { store.get().id.orEmpty() }
-                val workKeys = listOf("frameMode", "zoom", "panX", "panY", "networkMode", "muted")
+                val workKeys = listOf("frameMode", "zoom", "panX", "panY", "networkMode", "muted", "tapEnabled")
                 val hasWork = workKeys.any { call.hasArgument(it) }
                 // Validate the entire request before changing either global or per-work preferences.
                 val config = previewConfig(call, target.ifEmpty { "1" })
@@ -100,7 +94,19 @@ internal class WebWallpaperController(
                 }
                 if (hasWork) {
                     store.saveWork(target, config.frameMode, config.zoom, config.panX, config.panY, config.networkMode,
-                        call.argument<Boolean>("muted"))
+                        call.argument<Boolean>("muted"), call.argument<Boolean>("tapEnabled"))
+                }
+                targets.update { choice ->
+                    val old = choice.web?.takeIf { it.id == target } ?: return@update choice
+                    WallpaperChoice(web = old.copy(
+                        fps = call.argument<Number>("fps")?.toInt() ?: old.fps,
+                        scale = call.argument<Number>("scale")?.toDouble() ?: old.scale,
+                        rotation = call.argument<Number>("rotation")?.toInt() ?: old.rotation,
+                        frameMode = call.argument<String>("frameMode") ?: old.frameMode,
+                        zoom = call.argument<Number>("zoom")?.toDouble() ?: old.zoom,
+                        panX = call.argument<Number>("panX")?.toDouble() ?: old.panX,
+                        panY = call.argument<Number>("panY")?.toDouble() ?: old.panY,
+                    ))
                 }
                 null
             }
@@ -108,10 +114,6 @@ internal class WebWallpaperController(
             else -> throw UserFailure("网页操作不可用")
         }
     }
-
-    fun openPicker() = picker.open(
-        ComponentName(app, UnifiedWallpaperService::class.java),
-    )
 
     suspend fun previewIntent(call: MethodCall): Intent {
         val id = call.argument<String>("id").orEmpty()

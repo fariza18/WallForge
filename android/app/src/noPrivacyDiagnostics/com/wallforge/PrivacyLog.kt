@@ -56,7 +56,7 @@ internal object PrivacyLog {
     fun visible(context: Context, kind: String, value: Boolean) = Unit
     fun mode(context: Context, old: String, next: String) = Unit
     fun video(context: Context, id: String, scaling: String, cropX: Float, cropY: Float) = Unit
-    fun webSession(context: Context, id: String, title: String, entry: String) = Unit
+    fun webSession(context: Context, id: String, title: String) = Unit
     fun webDisplay(
         context: Context,
         preview: Boolean,
@@ -85,7 +85,7 @@ internal object PrivacyLog {
         method: String,
         reason: String,
     ) = Unit
-    fun webPageFinished(context: Context, id: String, title: String, entry: String) = Unit
+    fun webPageFinished(context: Context, id: String, title: String) = Unit
     fun webRenderGone(context: Context, id: String, title: String, crashed: Boolean) = Unit
     fun webFrames(context: Context, metrics: WebFrameMetrics) = Unit
     fun webSnapshot(context: Context, metrics: WebSnapshotMetrics) = Unit

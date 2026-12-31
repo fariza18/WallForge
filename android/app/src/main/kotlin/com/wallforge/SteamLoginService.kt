@@ -9,9 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.IBinder
+import android.os.PowerManager
 
 internal object SteamLoginKeepAlive {
+    const val TIMEOUT_MS = 165_000L
     private var generation: Int? = null
 
     @Synchronized
@@ -32,11 +33,18 @@ internal object SteamLoginKeepAlive {
 
 class SteamLoginService : Service() {
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
+    private val wakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:SteamLogin")
+            .apply { setReferenceCounted(false) }
+    }
     private var owner = -1
+    private var latestStartId = 0
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         owner = intent?.getIntExtra(EXTRA_OWNER, -1) ?: -1
         val channelId = "steam_login"
         if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channelId) == null) {
@@ -61,6 +69,9 @@ class SteamLoginService : Service() {
             .setShowWhen(false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
@@ -71,7 +82,14 @@ class SteamLoginService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        // A foreground service raises process priority but does not keep the CPU awake.
+        wakeLock.acquire(SteamLoginKeepAlive.TIMEOUT_MS)
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        if (wakeLock.isHeld) wakeLock.release()
+        super.onDestroy()
     }
 
     override fun onTimeout(startId: Int) = timeout(startId)
@@ -79,6 +97,7 @@ class SteamLoginService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) = timeout(startId)
 
     private fun timeout(startId: Int) {
+        if (startId != latestStartId) return
         RuntimeState.loginKeepAliveExpired(owner)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)

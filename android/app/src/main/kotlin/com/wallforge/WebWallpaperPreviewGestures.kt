@@ -12,9 +12,13 @@ internal class WebWallpaperPreviewGestures(
     private val current: () -> WebWallpaperConfig,
     private val changed: (WebWallpaperConfig) -> Unit,
     private val interacting: (Boolean) -> Unit,
+    private val interactive: () -> Boolean,
+    private val webTap: (Float, Float) -> Unit,
     private val tapped: () -> Unit,
 ) : View.OnTouchListener {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val taps = WebWallpaperTap(slop, ViewConfiguration.getLongPressTimeout())
+    private var startedInteractive = false
     private var lastX = 0.0
     private var lastY = 0.0
     private var startX = 0.0
@@ -36,6 +40,11 @@ internal class WebWallpaperPreviewGestures(
     })
 
     override fun onTouch(view: View, event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) startedInteractive = interactive()
+        if (startedInteractive) {
+            if (taps.touch(event) && interactive()) webTap(event.x, event.y)
+            return true
+        }
         surface = view
         scale.onTouchEvent(event)
         when (event.actionMasked) {
@@ -70,7 +79,7 @@ internal class WebWallpaperPreviewGestures(
             }
             MotionEvent.ACTION_UP -> {
                 interacting(false)
-                if (!moved) { view.performClick(); tapped() }
+                if (!moved && !interactive()) { view.performClick(); tapped() }
                 multiTouch = false
             }
             MotionEvent.ACTION_CANCEL -> { interacting(false); multiTouch = false }

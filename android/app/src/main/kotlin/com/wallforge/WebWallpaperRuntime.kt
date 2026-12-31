@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
@@ -70,11 +71,11 @@ internal class WebWallpaperRuntime(
         }
     }
     private val title = runCatching {
-        WebPaths.resolve(folder, ".wallforge-title").takeIf { it.isFile }?.readText().orEmpty()
+        WebPaths.resolve(folder, WebPaths.TITLE_FILE).takeIf { it.isFile }?.readText().orEmpty()
     }.getOrDefault("")
     private val diagnostics = WebDiagnostics(view) { effectiveFps(currentConfig()) }
     init {
-        PrivacyLog.webSession(view.context, id, title, assets.entryPath)
+        PrivacyLog.webSession(view.context, id, title)
         view.setBackgroundColor(Color.BLACK)
         view.isFocusable = false
         view.isClickable = false
@@ -192,7 +193,7 @@ internal class WebWallpaperRuntime(
                 if (!destroyed) {
                     pageLoaded = true
                     onPageLoaded()
-                    PrivacyLog.webPageFinished(view.context, id, title, assets.entryPath)
+                    PrivacyLog.webPageFinished(view.context, id, title)
                     diagnostics.onPageFinished()
                     apply()
                     syncMedia()
@@ -225,7 +226,17 @@ internal class WebWallpaperRuntime(
             }
             true
         }.getOrDefault(false)
-        view.loadUrl(assets.entryUrl)
+        // Some wallpapers size their canvas just once, as their first script runs.
+        view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+            ) {
+                if (right <= left || bottom <= top) return
+                v.removeOnLayoutChangeListener(this)
+                v.post { if (!destroyed) view.loadUrl(assets.entryUrl) }
+            }
+        })
     }
 
     private fun response(asset: WebAsset) = WebResourceResponse(
@@ -247,6 +258,7 @@ internal class WebWallpaperRuntime(
         val config = currentConfig(saved)
         val properties = runCatching { WebProperties.applied(project, values) }.getOrElse { JSONObject() }
         val state = JSONObject().put("fps", effectiveFps(config)).put("muted", config.muted).put("language", "zh-chs")
+            .put("audioFps", WebAudioSpectrum.frequency(powerManager?.isPowerSaveMode == true))
             .put("paused", paused).put("properties", properties)
         send("window.__wallforge?.apply($state);")
         if (!paused) syncInputs(config)
@@ -270,15 +282,21 @@ internal class WebWallpaperRuntime(
         val capabilities = webWallpaperRuntimeCapabilities(config, project)
         val active = pageLoaded && !paused && !destroyed
         val audioEnabled = active && config.audioSpectrum && capabilities.audio != false
+        val powerSave = powerManager?.isPowerSaveMode == true
         gyro.setSensitivity(config.gyroSensitivity)
-        gyro.setEnabled(active && config.gyroParallax && capabilities.parallax != false && !interacting)
-        spectrum.setEnabled(audioEnabled)
+        gyro.setEnabled(active && config.gyroParallax && capabilities.parallax != false && !interacting, powerSave)
+        spectrum.setEnabled(audioEnabled, powerSave)
         inputs.setAudioEnabled(audioEnabled)
     }
 
     private fun queueInput(kind: String, arguments: String) {
         if (destroyed || paused || !pageLoaded) return
         inputs.queue(kind, arguments)
+    }
+
+    fun tap(x: Double, y: Double) {
+        // Unlike continuous sensor inputs, consecutive taps must not be coalesced.
+        if (pageLoaded && !paused) evaluate("window.__wallforge?.tap($x,$y);")
     }
 
     fun setInteraction(active: Boolean) {

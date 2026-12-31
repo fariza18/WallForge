@@ -66,17 +66,9 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
     await perform(() async {
       final result = await exportSceneWallpaper(id);
       if (!mounted) return;
-      if (result['shareRequired'] == true) {
-        await shareSceneWallpaper(id);
-        if (!mounted) return;
-        setState(() => exported = 'Android 9 已打开分享，可保存到下载目录');
-      } else {
-        setState(() => exported = result['displayPath'] as String?);
-      }
+      setState(() => exported = result['displayPath'] as String?);
     });
   }
-
-  Future<void> share() => perform(() => shareSceneWallpaper(id));
 
   Future<void> delete() async {
     final confirmed = await showDialog<bool>(
@@ -140,6 +132,9 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
       final values = result.data;
       final installed = values?['installedWe'] == true;
       final canImport = values?['canImport'] == true;
+      final exportLabel = values?['chooseDestination'] == true
+          ? '另存为 .mpkg'
+          : '导出到下载目录';
       final checking = result.connectionState == ConnectionState.waiting;
       final colors = Theme.of(context).colorScheme;
       return SingleChildScrollView(
@@ -155,6 +150,7 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
           children: [
             WallpaperSheetHeader(
               item: widget.scene,
+              busy: busy,
               type: '场景',
               icon: Icons.layers_rounded,
             ),
@@ -205,15 +201,22 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
               OutlinedButton.icon(
                 onPressed: busy ? null : export,
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('导出到下载目录'),
+                label: Text(exportLabel),
               ),
             ] else
               FilledButton.icon(
                 onPressed: busy || checking ? null : export,
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('导出到下载目录'),
+                label: Text(exportLabel),
               ),
             if (busy) const LinearProgressIndicator(),
+            const SizedBox(height: 6),
+            Text(
+              '导出的场景包仅供个人导入使用，请遵守作者授权。',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: colors.onSurfaceVariant),
+            ),
             if (exported != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -243,11 +246,6 @@ class _SceneWallpaperSheetState extends State<_SceneWallpaperSheet> {
                 ),
               ),
             ],
-            TextButton.icon(
-              onPressed: busy ? null : share,
-              icon: const Icon(Icons.share_rounded),
-              label: const Text('分享 .mpkg'),
-            ),
             if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),

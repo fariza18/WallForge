@@ -19,8 +19,6 @@ class WebWallpaperPreviewActivity : Activity() {
     private var awaitingPicker = false
     private var applying = false
     private var resumed = false
-    private var pendingSnapshot: WebWallpaperSnapshot? = null
-    private var pendingMode: String? = null
     private lateinit var config: WebWallpaperConfig
     private val wallpaperPicker by lazy {
         LiveWallpaperPicker(this, applicationContext) { accepted ->
@@ -29,10 +27,8 @@ class WebWallpaperPreviewActivity : Activity() {
                 applying = false
                 if (accepted) {
                     applied = true
-                    pendingSnapshot = null
-                    pendingMode = null
                     finish()
-                } else rollbackPending()
+                }
             }
         }
     }
@@ -56,8 +52,6 @@ class WebWallpaperPreviewActivity : Activity() {
             ).also(::validateDraft)
         } catch (_: Exception) { finish(); return }
         awaitingPicker = savedInstanceState?.getBoolean("awaitingPicker") == true
-        pendingSnapshot = savedInstanceState?.getSerializable("pendingSnapshot") as? WebWallpaperSnapshot
-        pendingMode = savedInstanceState?.getString("pendingMode")
         applied = savedInstanceState?.getBoolean("applied") == true
         applying = awaitingPicker
         wallpaperPicker.restore(savedInstanceState)
@@ -79,8 +73,12 @@ class WebWallpaperPreviewActivity : Activity() {
         layout.addView(surface, FrameLayout.LayoutParams(-1, -1))
         controls = WebWallpaperPreviewControls(this, layout, { config }, ::changeConfig,
             close = { finish() }, apply = ::applyWallpaper)
+        if (savedInstanceState?.getBoolean("interactive") == true) controls?.selectMode(true)
         surface.setOnTouchListener(WebWallpaperPreviewGestures(this, { config }, ::changeConfig,
-            interacting = { renderer?.setInteraction(it) }, tapped = { controls?.tapCanvas() }))
+            interacting = { renderer?.setInteraction(it) },
+            interactive = { controls?.interactive == true },
+            webTap = { x, y -> if (resumed && !applying) renderer?.tap(x, y) },
+            tapped = { controls?.tapCanvas() }))
         setContentView(layout)
     }
 
@@ -102,9 +100,8 @@ class WebWallpaperPreviewActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         if (this::config.isInitialized) outState.putBundle("draft", draftBundle())
         outState.putBoolean("awaitingPicker", awaitingPicker)
-        outState.putSerializable("pendingSnapshot", pendingSnapshot)
-        outState.putString("pendingMode", pendingMode)
         outState.putBoolean("applied", applied)
+        outState.putBoolean("interactive", controls?.interactive == true)
         wallpaperPicker.save(outState)
         super.onSaveInstanceState(outState)
     }
@@ -124,19 +121,11 @@ class WebWallpaperPreviewActivity : Activity() {
         if (applying) return
         applying = true
         try {
-            val store = WebWallpaperStore(this)
-            pendingSnapshot = store.snapshot(id)
-            pendingMode = WallpaperModeStore(this).current()
-            store.saveWork(id, config.frameMode, config.zoom, config.panX, config.panY, config.networkMode,
-                config.muted)
-            store.update(id, config.fps, config.scale, config.rotation)
-            WallpaperModeStore(this).set(WallpaperMode.WEB)
             AppLog.write(Diagnostic(Event.WEB_SET))
             awaitingPicker = true
-            val started = WebWallpaperController(applicationContext, this, wallpaperPicker).openPicker()
-            if (!started) { rollbackPending(); awaitingPicker = false; applying = false }
+            val started = wallpaperPicker.open(WallpaperChoice(web = config))
+            if (!started) { awaitingPicker = false; applying = false }
         } catch (_: Exception) {
-            rollbackPending()
             awaitingPicker = false
             applying = false
             Toast.makeText(this, "应用壁纸失败，请重试", Toast.LENGTH_SHORT).show()
@@ -165,7 +154,6 @@ class WebWallpaperPreviewActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (awaitingPicker && !applied && isFinishing && !isChangingConfigurations) rollbackPending()
         wallpaperPicker.destroy()
         renderer?.destroy()
         renderer = null
@@ -179,16 +167,6 @@ class WebWallpaperPreviewActivity : Activity() {
         if (this::config.isInitialized) result.putExtras(draftBundle())
         setResult(if (applied) RESULT_OK else RESULT_CANCELED, result)
         super.finish()
-    }
-
-    private fun rollbackPending() {
-        val snapshot = pendingSnapshot ?: return
-        runCatching {
-            WebWallpaperStore(this).restore(snapshot, id)
-            pendingMode?.let { WallpaperModeStore(this).set(it) }
-        }
-        pendingSnapshot = null
-        pendingMode = null
     }
 
     private fun requestConfiguredOrientation() {

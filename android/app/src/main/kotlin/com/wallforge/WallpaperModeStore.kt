@@ -1,7 +1,6 @@
 package com.wallforge
 
 import android.app.WallpaperManager
-import android.content.ComponentName
 import android.content.Context
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -29,24 +28,15 @@ internal class WallpaperModeStore(context: Context) {
             ?: migrate().also { preferences.edit().putString("kind", it).apply() }
     }
 
-    fun activeWallpaper(): Map<String, String>? {
-        if (!isLiveWallpaperActive(app, ComponentName(app, UnifiedWallpaperService::class.java))) return null
-        val type = current()
-        if (type == WallpaperMode.WEB) {
-            val id = WebWallpaperStore(app).get().id ?: return null
-            return mapOf("type" to type, "id" to id)
-        }
-        val video = VideoWallpaperStore(app).get().takeIf { it.selected } ?: return null
-        return mapOf("type" to type, "id" to video.id.orEmpty(), "path" to video.path.orEmpty())
-    }
-
     fun set(kind: String) {
         if (kind !in setOf(WallpaperMode.VIDEO, WallpaperMode.WEB)) throw UserFailure("壁纸类型无效")
         synchronized(lock) { preferences.edit().putString("kind", kind).apply() }
-        observers.forEach { listener -> runCatching { listener(kind) } }
+        notifyChanged()
     }
 
-    fun observe(listener: (String) -> Unit): () -> Unit {
+    fun notifyChanged() = observers.forEach { listener -> runCatching { listener() } }
+
+    fun observe(listener: () -> Unit): () -> Unit {
         observers.add(listener)
         return { observers.remove(listener) }
     }
@@ -64,7 +54,7 @@ internal class WallpaperModeStore(context: Context) {
 
     private companion object {
         val lock = Any()
-        val observers = CopyOnWriteArraySet<(String) -> Unit>()
+        val observers = CopyOnWriteArraySet<() -> Unit>()
     }
 }
 

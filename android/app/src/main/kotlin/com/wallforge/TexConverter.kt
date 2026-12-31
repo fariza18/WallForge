@@ -1,11 +1,13 @@
 package com.wallforge
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -13,13 +15,10 @@ internal object TexConverter {
     private const val HEADER_MAGIC_SIZE = 9
     private const val MAX_PIXELS = 8_500_000L
     private const val MAX_MIP_BYTES = 64 shl 20
-    internal const val MAX_INPUT_BYTES = 64 shl 20
     private val supportedImageFormats = setOf(2, 13, 25, 35)
     private data class Mip(
         val width: Int,
         val height: Int,
-        val compression: Int,
-        val unpackedSize: Int,
         val bytes: ByteArray,
     )
 
@@ -32,41 +31,52 @@ internal object TexConverter {
         val originalWidth: Int,
         val originalHeight: Int,
         val averageColor: Int,
-        val imageCount: Int,
-        val frameIndex: Int,
-        val video: Int,
-        val mips: List<Mip>,
+        val mip: Mip,
+        val frames: ByteArray,
     )
 
-    fun convert(bytes: ByteArray, reduction: Int = 2): ByteArray {
+    fun convert(source: File, output: File, reduction: Int) {
+        source.inputStream().buffered().use { input ->
+            output.outputStream().buffered().use { convert(input, it, reduction) }
+        }
+    }
+
+    fun convert(bytes: ByteArray, reduction: Int = 2): ByteArray =
+        ByteArrayOutputStream().apply { convert(ByteArrayInputStream(bytes), this, reduction) }.toByteArray()
+
+    private fun convert(input: InputStream, output: OutputStream, reduction: Int) {
         require(reduction in setOf(1, 2, 4, 8)) { "Invalid texture reduction" }
-        require(bytes.size <= MAX_INPUT_BYTES) { "Texture is too large" }
-        val texture = parse(bytes)
+        val texture = parse(input)
         if (texture.freeImageFormat >= 0 &&
             texture.freeImageFormat !in supportedImageFormats &&
-            !looksLikeBitmap(texture.mips.first().bytes)
+            !looksLikeBitmap(texture.mip.bytes)
         ) {
             throw IllegalArgumentException("Unsupported FreeImage format")
         }
         if (texture.freeImageFormat < 0 &&
             texture.format in setOf(5, 8, 9)) {
-            return write(texture, texture.format, texture.width, texture.height, texture.mips.first())
+            return write(output, texture, texture.format, texture.mip)
         }
         require(texture.format in setOf(0, 1, 4, 6, 7) ||
             texture.freeImageFormat >= 0) { "Unsupported texture format" }
-        val source = texture.mips.first()
-        val decoded = requireNotNull(decodePixels(texture.format, texture.freeImageFormat, source)) {
-            "Invalid or unsupported color texture payload"
+        val source = texture.mip
+        // Atlas frame coordinates refer to the original pixels.
+        val divisor = if (texture.frames.isEmpty()) reduction else 1
+        val width = (source.width / divisor).coerceAtLeast(1)
+        val height = (source.height / divisor).coerceAtLeast(1)
+        val scaled = if (texture.freeImageFormat >= 0) {
+            decodeImage(source, divisor, width, height)
+        } else {
+            val decoded = requireNotNull(decodePixels(texture.format, source)) {
+                "Invalid or unsupported color texture payload"
+            }
+            downsample(decoded, source.width, source.height, width, height)
         }
-        val width = (source.width / reduction).coerceAtLeast(1)
-        val height = (source.height / reduction).coerceAtLeast(1)
-        val scaled = downsample(decoded, source.width, source.height, width, height)
-        val output = Mip(width, height, 1, scaled.size, scaled)
-        return write(texture, 0, texture.width, texture.height, output)
+        write(output, texture, 0, Mip(width, height, scaled))
     }
 
-    private fun parse(bytes: ByteArray): Texture {
-        return DataInputStream(ByteArrayInputStream(bytes)).use { input ->
+    private fun parse(source: InputStream): Texture {
+        return DataInputStream(source).use { input ->
             require(input.readMagic() == "TEXV0005\u0000")
             require(input.readMagic() == "TEXI0001\u0000")
             val format = input.readIntLE()
@@ -86,8 +96,9 @@ internal object TexConverter {
             val imageCount = input.readIntLE()
             require(imageCount in 1..32) { "Invalid texture image count" }
             val freeImageFormat = if (version >= 3) input.readIntLE() else -1
-            val video = if (version == 4) input.readIntLE() else 0
-            require(video == 0) { "Video textures are unsupported" }
+            if (version == 4) require(input.readIntLE() == 0)
+            val animated = flags and 4 != 0
+            if (animated) require(imageCount == 1)
             var selectedMip: Mip? = null
             repeat(imageCount) { image ->
                 val mipCount = input.readIntLE()
@@ -100,13 +111,13 @@ internal object TexConverter {
                     val unpackedSize = input.readIntLE()
                     val compressedSize = if (version == 1) unpackedSize else input.readIntLE()
                     require(compression in 0..1) { "Unsupported texture compression" }
-                    require(compressedSize in 1..MAX_MIP_BYTES)
+                    require(compressedSize > 0)
                     val effectiveUnpackedSize = if (compression == 0 && unpackedSize == 0) {
                         compressedSize
                     } else {
                         unpackedSize
                     }
-                    require(effectiveUnpackedSize in 1..MAX_MIP_BYTES)
+                    require(effectiveUnpackedSize > 0)
                     require(compressedSize <= input.available())
                     require(compression != 0 || unpackedSize == 0 || compressedSize == unpackedSize) {
                         "Invalid uncompressed texture size"
@@ -115,7 +126,9 @@ internal object TexConverter {
                         require(effectiveUnpackedSize == it) { "Invalid texture payload size" }
                     }
                     val keep = image == 0 && selectedMip == null &&
-                        mipWidth.toLong() * mipHeight <= MAX_PIXELS
+                        mipWidth.toLong() * mipHeight <= MAX_PIXELS &&
+                        compressedSize <= MAX_MIP_BYTES && effectiveUnpackedSize <= MAX_MIP_BYTES
+                    if (animated && index == 0) require(keep)
                     val packed = if (keep) {
                         ByteArray(compressedSize).also(input::readFully)
                     } else {
@@ -125,18 +138,36 @@ internal object TexConverter {
                     if (keep) {
                         val raw = if (compression == 0) packed else Lz4Block.decompress(packed, effectiveUnpackedSize)
                         require(raw.size == effectiveUnpackedSize)
-                        selectedMip = Mip(mipWidth, mipHeight, 1, raw.size, raw)
+                        selectedMip = Mip(mipWidth, mipHeight, raw)
                     }
                 }
             }
+            val frames = if (animated) readFrames(input) else byteArrayOf()
             require(input.available() == 0)
             Texture(
                 format, freeImageFormat, flags, width, height, originalWidth, originalHeight, average,
-                imageCount, -1, video, listOf(requireNotNull(selectedMip) {
-                    "Texture has no mip within pixel limit"
-                }),
+                requireNotNull(selectedMip) {
+                    "Texture has no mip within size limits"
+                }, frames,
             )
         }
+    }
+
+    private fun readFrames(input: DataInputStream): ByteArray {
+        require(input.available() in 53..(21 + 32 * 65536))
+        val table = input.readBytes()
+        val data = ByteBuffer.wrap(table).order(ByteOrder.LITTLE_ENDIAN)
+        require(ByteArray(9).also { data.get(it) }.toString(Charsets.US_ASCII) == "TEXS0003\u0000")
+        val count = data.int
+        require(count in 1..65536 && table.size == 21 + count * 32)
+        require(data.int in 1..16384 && data.int in 1..16384)
+        repeat(count) {
+            require(data.int == 0)
+            val duration = data.float
+            require(duration.isFinite() && duration > 0f)
+            repeat(6) { require(data.float in -16384f..16384f) }
+        }
+        return table
     }
 
     private fun expectedPayloadSize(format: Int, freeImageFormat: Int, width: Int, height: Int): Int? {
@@ -150,17 +181,13 @@ internal object TexConverter {
             9 -> width.toLong() * height
             else -> throw IllegalArgumentException("Unsupported texture format")
         }
-        require(size <= MAX_MIP_BYTES) { "Texture mip is too large" }
         return size.toInt()
     }
 
-    private fun decodePixels(format: Int, freeImageFormat: Int, mip: Mip): ByteArray? {
+    private fun decodePixels(format: Int, mip: Mip): ByteArray? {
         val expected = mip.width.toLong() * mip.height * 4
         if (expected > Int.MAX_VALUE) return null
         val raw = mip.bytes
-        if (freeImageFormat >= 0) {
-            return decodeImage(raw, mip.width, mip.height)
-        }
         return when (format) {
             0 -> raw.takeIf { it.size == expected.toInt() }
             1 -> decodeRgb888(raw, mip.width, mip.height)
@@ -171,21 +198,31 @@ internal object TexConverter {
         }
     }
 
-    private fun decodeImage(bytes: ByteArray, expectedWidth: Int, expectedHeight: Int): ByteArray? {
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        return bitmap.usePixels { source, width, height ->
-            if (width != expectedWidth || height != expectedHeight) return@usePixels null
-            val pixels = IntArray(width * height)
-            source.getPixels(pixels, 0, width, 0, 0, width, height)
-            ByteArray(pixels.size * 4).also { out ->
-                pixels.forEachIndexed { index, argb ->
-                    val offset = index * 4
+    private fun decodeImage(mip: Mip, divisor: Int, width: Int, height: Int): ByteArray {
+        val bytes = mip.bytes
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth == mip.width && bounds.outHeight == mip.height)
+        val options = BitmapFactory.Options().apply { inSampleSize = divisor }
+        val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
+        try {
+            val row = IntArray(bitmap.width)
+            val out = ByteArray(width * height * 4)
+            for (y in 0 until height) {
+                // Android codecs round odd sampled dimensions differently. Keep the declared mip size.
+                bitmap.getPixels(row, 0, row.size, 0, y * bitmap.height / height, row.size, 1)
+                for (x in 0 until width) {
+                    val argb = row[x * row.size / width]
+                    val offset = (y * width + x) * 4
                     out[offset] = (argb ushr 16).toByte()
                     out[offset + 1] = (argb ushr 8).toByte()
                     out[offset + 2] = argb.toByte()
                     out[offset + 3] = (argb ushr 24).toByte()
                 }
             }
+            return out
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -199,13 +236,6 @@ internal object TexConverter {
 
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
-
-    private fun Bitmap.usePixels(block: (Bitmap, Int, Int) -> ByteArray?): ByteArray? =
-        try {
-            block(this, width, height)
-        } finally {
-            recycle()
-        }
 
     private enum class Dxt { DXT1, DXT3, DXT5 }
 
@@ -326,16 +356,15 @@ internal object TexConverter {
         return output
     }
 
-    private fun write(texture: Texture, format: Int, width: Int, height: Int, mip: Mip): ByteArray {
+    private fun write(output: OutputStream, texture: Texture, format: Int, mip: Mip) {
         val compressed = if (format in setOf(0, 5, 8, 9)) Lz4Block.compress(mip.bytes) else mip.bytes
-        val output = ByteArrayOutputStream(compressed.size + 128)
         DataOutputStream(output).use { out ->
             out.writeMagic("TEXV0005\u0000")
             out.writeMagic("TEXI0001\u0000")
             out.writeIntLE(format)
             out.writeIntLE(texture.flags)
-            out.writeIntLE(width)
-            out.writeIntLE(height)
+            out.writeIntLE(texture.width)
+            out.writeIntLE(texture.height)
             out.writeIntLE(texture.originalWidth)
             out.writeIntLE(texture.originalHeight)
             out.writeIntLE(texture.averageColor)
@@ -350,8 +379,8 @@ internal object TexConverter {
             out.writeIntLE(mip.bytes.size)
             out.writeIntLE(compressed.size)
             out.write(compressed)
+            out.write(texture.frames)
         }
-        return output.toByteArray()
     }
 
     private fun DataInputStream.readMagic(): String {

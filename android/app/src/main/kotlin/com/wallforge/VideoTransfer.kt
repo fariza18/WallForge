@@ -87,6 +87,11 @@ internal suspend fun transferFile(
     read: suspend BlockBuffers.(ChunkData) -> ByteArray,
 ) {
     val chunks = file.chunks.sortedBy { it.offset }
+    if (stage == ContentStage.WEB && file.totalSize == 0L && chunks.isEmpty()) {
+        if (file.fileHash.isNotEmpty()) FileIntegrity(0, file.fileHash).finish()
+        target.outputStream().close()
+        return
+    }
     var end = 0L
     var largest = 1
     for (chunk in chunks) {

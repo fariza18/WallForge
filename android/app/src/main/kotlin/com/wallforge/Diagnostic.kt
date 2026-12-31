@@ -1,5 +1,6 @@
 package com.wallforge
 
+import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -28,6 +29,9 @@ internal enum class Event(val area: String, val title: String, val dart: String?
     WAIT_FOR_PAGE("工坊", "滑到底部等待列表", "waitForPage"),
     AUTHOR("工坊", "加载作者", "author"),
     STEAM_QUERY("工坊", "Steam 查询"), DETAILS("工坊", "作品详情", "details"),
+    SUBSCRIPTIONS("工坊", "读取订阅列表"), SUBSCRIPTION_STATUS("工坊", "查询订阅状态"),
+    SUBSCRIBE("工坊", "订阅作品"), UNSUBSCRIBE("工坊", "取消订阅"),
+    SUBSCRIPTION_VERIFY("工坊", "写入请求已应答，开始核对订阅"),
     COVER("预览", "加载封面", "cover"), RETRY_COVER("预览", "重试封面", "retryCover"),
     COVER_CACHE("预览", "读取封面缓存", "coverCache"), COVER_QUEUE("预览", "封面排队", "coverQueue"),
     COVER_FETCH("预览", "下载封面并缓存", "coverFetch"),
@@ -36,29 +40,29 @@ internal enum class Event(val area: String, val title: String, val dart: String?
     QUEUED("下载", "加入队列"), RETRY("下载", "手动重试"), REMOVE("下载", "移除任务"),
     BEGIN("下载", "开始任务"), SESSION("下载", "连接 Steam"), AUTHORIZE("下载", "获取下载授权"),
     AUTHORIZED("下载", "授权完成"), CDN_DIRECTORY("下载", "补查节点目录"),
-    CDN_CANDIDATES("下载", "视频候选节点"), CDN_GRANT("下载", "请求节点授权"),
+    CDN_CANDIDATES("下载", "候选下载节点"), CDN_GRANT("下载", "请求节点授权"),
     NOTICE("下载", "下载通知"), QUEUE_RESTORE("下载", "恢复队列"), QUEUE_SAVE("下载", "保存队列"),
-    BLOCK_DEFERRED("下载", "视频块暂不可用，稍后补传"), BLOCK_REPAIR("下载", "补传缺块"),
+    BLOCK_DEFERRED("下载", "数据块暂不可用，稍后补传"), BLOCK_REPAIR("下载", "补传缺块"),
     METADATA_RETRY("下载", "自动重试"), REBALANCE("下载", "低速，下一块尝试其他节点"),
-    EDGE_SELECTED("下载", "视频块试传通过，切换接入地址"),
-    CONNECTIONS("下载", "视频连接"), PREFERRED("下载", "复用近期优选节点"),
+    EDGE_SELECTED("下载", "数据块试传通过，切换接入地址"),
+    CONNECTIONS("下载", "下载连接"), PREFERRED("下载", "复用近期优选节点"),
     CACHE_REPLY("下载", "缓存直接响应"), CACHE_HANDOFF("下载", "缓存转向已知边缘节点"),
     REDIRECT_FORMAT("下载", "缓存转发路径或参数不匹配"), REDIRECT_HOST("下载", "缓存转发目标不匹配或缺失"),
     CANCEL_REQUEST("下载", "请求取消"), READ_STOPPED("下载", "已停止读写"), CLEANUP("下载", "删除下载进度"),
     CDN_FAILURE("下载", "节点失败"), CDN_OK("下载", "节点可用"), CDN_RECOVERY("下载", "节点恢复传输"),
     CDN_COMPLETE("下载", "文件校验通过"), PROGRESS("下载", "传输"), STALL("下载", "未收到新数据"),
-    RESUME("下载", "断点续传"), BLOCK_RETRY("下载", "重试视频块"), REDIRECT("下载", "边缘节点响应"),
-    RESTART("下载", "重新连接 Steam"), SAVE("下载", "保存视频"), SKIP("下载", "已有本地文件"),
+    RESUME("下载", "断点续传"), BLOCK_RETRY("下载", "重试数据块"), REDIRECT("下载", "边缘节点响应"),
+    RESTART("下载", "重新连接 Steam"), SAVE("下载", "保存作品"), SKIP("下载", "已有本地文件"),
     DONE("下载", "已完成"), FAILED("下载", "任务失败"), CANCELLED("下载", "已取消"),
     STOP("下载", "下载服务停止"), ENQUEUE("下载", "提交任务"),
-    LIBRARY("本地", "读取视频库"), DELETE("本地", "删除视频"), SAVE_COVER("本地", "保存封面"),
+    LIBRARY("本地", "读取本地库"), DELETE("本地", "删除作品"), SAVE_COVER("本地", "保存封面"),
     FOLDER("本地", "读取下载位置"), CHOOSE_FOLDER("本地", "设置下载位置"), RESET_FOLDER("本地", "恢复默认位置"),
     WALLPAPER_SET("壁纸", "设置视频壁纸"), WALLPAPER_FAILED("壁纸", "视频壁纸不可用"),
     WALLPAPER_PICKER("壁纸", "打开系统壁纸选择页"),
     WALLPAPER_FALLBACK("壁纸", "回退到系统动态壁纸列表"),
     WALLPAPER_PICKER_FAILED("壁纸", "系统壁纸入口不可用"),
     SCENE_CONVERTED("场景", "转换场景包"), SCENE_TEXTURE_REJECTED("场景", "拒绝未支持贴图"),
-    SCENE_EXPORT("场景", "导出场景包"), SCENE_SHARE("场景", "分享场景包"),
+    SCENE_EXPORT("场景", "导出场景包"),
     SCENE_OPEN_WE("场景", "打开 Wallpaper Engine"),
     WEB_DOWNLOADED("网页", "网页下载完成"), WEB_PREVIEW("网页", "预览网页"),
     WEB_SET("网页", "设置网页壁纸"), WEB_FAILED("网页", "网页渲染失败"),
@@ -74,7 +78,7 @@ internal enum class Fault(val label: String) {
     TIMEOUT("超时"), DNS("域名解析失败"), TLS("安全连接失败"), NETWORK("网络异常"), IO("读写异常"),
     HTTP("请求失败"), INVALID("校验失败"), FORMAT("格式异常"), STORAGE("存储异常"), ACCESS("权限不足"),
     AUTH("身份验证失败"), EXPIRED("登录失效"), DISCONNECTED("连接中断"), UNAVAILABLE("不可用"),
-    INCOMPLETE("结果不完整"), PLATFORM("系统调用失败"), OTHER("操作异常"),
+    INCOMPLETE("结果不完整"), UNSYNCED("订阅状态未同步"), PLATFORM("系统调用失败"), OTHER("操作异常"),
     LIMITED("请求过于频繁"), SPACE("空间不足"), REFUSED("拒绝访问"), UNSUPPORTED("格式不支持");
 
     companion object {
@@ -84,28 +88,36 @@ internal enum class Fault(val label: String) {
             is SSLException, is GeneralSecurityException -> TLS
             is InvalidContentBlock, is CorruptContentBlock -> INVALID
             is AuthenticationException -> when (error.result) {
-                `in`.dragonbra.javasteam.enums.EResult.RateLimitExceeded -> LIMITED
+                EResult.RateLimitExceeded -> LIMITED
                 else -> AUTH
             }
             is SavedLoginRejected -> EXPIRED
-            is SteamLinkLost -> DISCONNECTED
+            is SubscriptionUnconfirmed -> UNSYNCED
+            is SteamLinkLost -> if (error.steamResult == EResult.Timeout) TIMEOUT else DISCONNECTED
             is ContentNodeUnavailable -> UNAVAILABLE
             is java.io.FileNotFoundException, is java.nio.file.FileSystemException -> STORAGE
             is SecurityException -> ACCESS
             is java.net.SocketException -> NETWORK
             is IOException -> IO
             is org.json.JSONException -> FORMAT
-            is UserFailure -> when (error.message) {
-                "可用空间不足" -> SPACE
-                "暂不支持此视频格式", "作品不属于视频类型" -> UNSUPPORTED
-                "文件校验不通过，请重新下载", "作品数据块长度不符", "作品数据块不连续",
-                "作品数据块大小异常", "作品数据块校验失败，请重试" -> INVALID
-                "Steam 没有授权此作品清单" -> REFUSED
-                "无法保存视频，请检查文件夹或剩余空间", "无法保存作品，请检查剩余空间", "外部存储不可用，请检查手机存储" -> STORAGE
-                "下载文件夹不可写，请重新选择", "下载文件夹不可用，请重新选择" -> ACCESS
-                else -> UNAVAILABLE
+            is UserFailure -> when (error.steamResult) {
+                EResult.AccessDenied -> REFUSED
+                EResult.RateLimitExceeded -> LIMITED
+                EResult.OK -> INCOMPLETE
+                else -> userFault(error.message)
             }
             else -> OTHER
+        }
+
+        private fun userFault(message: String?) = when (message) {
+            "可用空间不足" -> SPACE
+            "暂不支持此视频格式", "作品不属于视频类型" -> UNSUPPORTED
+            "文件校验不通过，请重新下载", "作品数据块长度不符", "作品数据块不连续",
+            "作品数据块大小异常", "作品数据块校验失败，请重试" -> INVALID
+            "Steam 没有授权此作品清单" -> REFUSED
+            "无法保存视频，请检查文件夹或剩余空间", "无法保存作品，请检查剩余空间", "外部存储不可用，请检查手机存储" -> STORAGE
+            "下载文件夹不可写，请重新选择", "下载文件夹不可用，请重新选择" -> ACCESS
+            else -> UNAVAILABLE
         }
     }
 }
@@ -129,6 +141,7 @@ internal data class Diagnostic(
     val headersMs: Long? = null, val decodeMs: Long? = null, val writeMs: Long? = null,
     val cache: Int? = null, val backup: Int? = null, val page: Int? = null, val importance: Int? = null,
     val assignments: Map<NodeLabel, Int> = emptyMap(),
+    val steamResult: EResult? = null,
 ) {
     fun text() = listOfNotNull(
         task?.let { "#$it" }, event.title, stage?.label, page?.let { "第 $it 页" },
@@ -136,6 +149,7 @@ internal data class Diagnostic(
         node?.let { if (event == Event.PROGRESS || event == Event.STALL) "最近 $it" else it }, network?.label,
         fault?.label,
         status?.let { if (event == Event.CLOSE) "WS $it" else "HTTP $it" },
+        steamResult?.let { "Steam ${it.code()}" },
         workers?.let { "并发 $it 块" }, count?.let { when (event) {
             Event.BLOCK_RETRY, Event.METADATA_RETRY -> "第 $it 次"
             Event.PREFETCH -> "剩余 ${it / 10}.${it % 10} 屏"

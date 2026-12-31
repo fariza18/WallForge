@@ -7,6 +7,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import org.json.JSONObject
 
+internal fun JSONObject.scenePreviewName() = optString("preview").replace('\\', '/').removePrefix("./")
+
 internal class SceneMpkgConverter(private val reduction: Int = 2) {
     fun convert(
         id: String,
@@ -52,33 +54,32 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
             scene.optJSONObject("general")?.put("texturereduction", reduction)
                 ?: scene.put("general", JSONObject().put("texturereduction", reduction))
             val normalizedScene = File(work, "scene.json").apply { writeText(scene.toString(), Charsets.UTF_8) }
+            val previewName = project.scenePreviewName()
+            val projectPreview = extracted.entries.firstOrNull { it.key.equals(previewName, true) }
             val normalizedProject = normalizeProject(project, id).let {
                 File(work, "project.json").apply { writeText(it.toString(), Charsets.UTF_8) }
             }
-            val projectPreview = project.optString("preview").takeIf(String::isNotBlank)
-                ?.let { previewName -> extracted.entries.firstOrNull { it.key.equals(previewName, true) } }
-            val packageGif = projectPreview?.takeIf { it.key.isGif() }
-                ?: extracted.entries.firstOrNull { it.key.isPreferredGifPreview() }
-            val gif = packageGif?.value ?: externalPreview?.takeIf {
-                it.isFile && it.extension.equals("gif", true)
+            val declaredPreview = when {
+                projectPreview == null -> null
+                projectPreview.key.isGif() -> projectPreview.value
+                projectPreview.key.isStillPreview() -> staticPreview(projectPreview.value, work)
+                else -> null
             }
-            val packageStill = projectPreview?.takeIf { it.key.isStillPreview() }
-                ?: extracted.entries.firstOrNull { it.key.isPreferredStillPreview() }
-            val fallbackStill = packageStill ?: extracted.entries.firstOrNull { it.key.isImage() }
-            val preview = gif ?: staticPreview(fallbackStill?.value, work) ?: staticPreview(externalPreview, work)
-            val normalizedPreview = File(work, "preview.gif")
-            if (preview == null) {
-                normalizedPreview.writeBytes(
+            val fallbackStill = extracted.entries.firstOrNull { it.key.isPreferredStillPreview() }
+                ?: extracted.entries.firstOrNull { it.key.isImage() }
+            val preview = declaredPreview
+                ?: externalPreview?.takeIf { it.isFile && it.extension.equals("gif", true) }
+                ?: staticPreview(externalPreview, work)
+                ?: extracted.entries.firstOrNull { it.key.isPreferredGifPreview() }?.value
+                ?: staticPreview(fallbackStill?.value, work)
+            val normalizedPreview = preview ?: File.createTempFile("preview-", ".gif", work).apply {
+                writeBytes(
                     GifEncoder.encode(160, 160, IntArray(160 * 160) { 0xff202020.toInt() }),
                 )
-            } else if (preview != normalizedPreview) {
-                preview.copyTo(normalizedPreview, overwrite = true)
             }
 
-            val previewAssets = setOfNotNull(
-                projectPreview?.key?.lowercase(),
-                packageGif?.key?.lowercase(),
-                packageStill?.key?.lowercase(),
+            // A custom preview file may also be referenced by the scene itself.
+            val previewAssets = setOf(
                 "preview.gif",
                 "preview.jpg",
                 "preview.jpeg",
@@ -126,10 +127,12 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
     }
 
     private fun transformTexture(source: File, work: File): File {
-        if (source.length() > TexConverter.MAX_INPUT_BYTES) throw UserFailure("场景贴图过大")
-        val bytes = source.readBytes()
-        val result = try {
-            TexConverter.convert(bytes, reduction)
+        val output = File.createTempFile("tex-", ".converted", work)
+        try {
+            if (SceneVideoTexture.convertIfVideo(source, output)) return output
+            TexConverter.convert(source, output, reduction)
+        } catch (error: UserFailure) {
+            throw error
         } catch (_: OutOfMemoryError) {
             AppLog.write(Diagnostic(Event.SCENE_TEXTURE_REJECTED, Fault.OTHER))
             throw UserFailure("设备内存不足，场景贴图无法转换")
@@ -137,7 +140,7 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
             AppLog.write(Diagnostic(Event.SCENE_TEXTURE_REJECTED, Fault.UNSUPPORTED))
             throw UserFailure("场景包含暂不支持或损坏的贴图，未能转换")
         }
-        return File.createTempFile("tex-", ".converted", work).apply { writeBytes(result) }
+        return output
     }
 
     private fun transformShader(source: File, work: File): File {

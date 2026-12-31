@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,14 +12,13 @@ export 'library_page.dart' show LibraryPage;
 import 'movie_page.dart';
 import 'theme.dart';
 import 'scene_wallpaper_sheet.dart';
+import 'subscription_button.dart';
 import 'video_cover.dart';
 import 'web_wallpaper_sheet.dart';
 import 'models/workshop_item.dart';
 import 'services/workshop_repository.dart';
 import 'services/bridge.dart';
 
-Future<List<Map>> library() async =>
-    (await channel.invokeListMethod<Map>('library'))!;
 void play(BuildContext context, Map movie) => Navigator.push(
   context,
   MaterialPageRoute(builder: (_) => MoviePage(movie)),
@@ -29,16 +30,36 @@ void showDownloads(BuildContext context) => Navigator.push(
 );
 
 class Details extends StatefulWidget {
-  const Details(this.item, this.repo, {super.key});
+  const Details(this.item, this.repo, {super.key, this.subscribedSession})
+    : managed = null;
+  Details.local(Map row, this.repo, {super.key})
+    : managed = row,
+      subscribedSession = null,
+      item = WorkshopItem.fromSteam({
+        'publishedfileid': row['id'],
+        'title': row['title'],
+        'file_size': row['size'],
+        'tags': [
+          {
+            'tag': switch (row['type']) {
+              'scene' => 'Scene',
+              'web' => 'Web',
+              _ => 'Video',
+            },
+          },
+        ],
+      }, const {});
   final WorkshopItem item;
   final WorkshopRepository repo;
+  final int? subscribedSession;
+  final Map? managed;
   @override
   State<Details> createState() => _DetailsState();
 }
 
 class _DetailsState extends State<Details> {
   final token = CancelToken();
-  late final item = widget.item;
+  late WorkshopItem item = widget.item;
   late final description = widget.repo.description(item.id, token);
   late final author =
       item.creator == item.creatorId && item.creatorId.isNotEmpty
@@ -49,8 +70,34 @@ class _DetailsState extends State<Details> {
   @override
   void initState() {
     super.initState();
+    if (widget.managed != null) {
+      loadMetadata();
+      return;
+    }
     libraryRevision.addListener(check);
     check();
+  }
+
+  Future<void> loadMetadata() async {
+    try {
+      final remote = await widget.repo.lookupItem(item.id, token);
+      if (mounted && remote != null) setState(() => item = remote);
+    } on Exception {
+      // 本地作品下架或断网时，保留手机上的封面、标题和管理入口。
+    }
+  }
+
+  String get coverPath => widget.managed?['cover'] as String? ?? '';
+
+  Widget cover([BoxFit fit = BoxFit.contain]) {
+    if (coverPath.isEmpty) return Cover(item, fit: fit);
+    return Image.file(
+      File(coverPath),
+      fit: fit,
+      errorBuilder: (_, _, _) => item.previewUrl.isNotEmpty
+          ? Cover(item, fit: fit)
+          : Icon(typeIcon(item.type), size: 40),
+    );
   }
 
   Future<void> check() async {
@@ -93,7 +140,7 @@ class _DetailsState extends State<Details> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 6, 18, 26),
         children: [
-          if (item.previewUrl.isNotEmpty)
+          if (item.previewUrl.isNotEmpty || coverPath.isNotEmpty)
             Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
@@ -120,7 +167,7 @@ class _DetailsState extends State<Details> {
                                   children: [
                                     InteractiveViewer(
                                       maxScale: 5,
-                                      child: Cover(item),
+                                      child: cover(),
                                     ),
                                     SafeArea(
                                       child: Align(
@@ -149,7 +196,7 @@ class _DetailsState extends State<Details> {
                           CoverHero(
                             item: item,
                             borderRadius: BorderRadius.circular(22),
-                            child: Cover(item, fit: BoxFit.cover),
+                            child: cover(BoxFit.cover),
                           ),
                           const Align(
                             alignment: Alignment.bottomRight,
@@ -269,96 +316,127 @@ class _DetailsState extends State<Details> {
         top: false,
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: ValueListenableBuilder(
-            valueListenable: snapshot,
-            builder: (context, s, _) {
-              if (local != null) {
-                if (local!['type'] == 'web') {
-                  return FilledButton.icon(
-                    onPressed: () {
-                      final needsCover =
-                          (local!['cover'] as String? ?? '').isEmpty &&
-                          item.previewUrl.isNotEmpty;
-                      showWebWallpaperSheet(
-                        context,
-                        local!,
-                        coverFuture: needsCover
-                            ? backfillCover(
-                                item.id,
-                                previewUrl: item.previewUrl,
-                              )
-                            : null,
-                      );
-                    },
-                    icon: const Icon(Icons.language_rounded),
-                    label: const Text('管理网页壁纸'),
-                  );
-                }
-                if (local!['type'] == 'scene') {
-                  return FilledButton.icon(
-                    onPressed: () => showSceneWallpaperSheet(context, local!),
-                    icon: const Icon(Icons.layers_outlined),
-                    label: const Text('管理本地场景'),
-                  );
-                }
-                return FilledButton.icon(
-                  onPressed: () => play(context, local!),
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('播放本地视频'),
-                );
-              }
-              if (!const ['Video', 'Scene', 'Web'].contains(item.type)) {
-                return const Text('暂不支持此作品类型', textAlign: TextAlign.center);
-              }
-              final task = downloads(s)
-                  .where((row) => row['id'] == item.id)
-                  .firstOrNull;
-              if (task != null && task['phase'] != 'failed') {
-                return FilledButton.icon(
-                  onPressed: () => showDownloads(context),
-                  icon: const Icon(Icons.downloading_rounded),
-                  label: Text(
-                    task['phase'] == 'paused'
-                        ? '等待继续 · 查看下载列表'
-                        : task['phase'] == 'waiting'
-                        ? '已排队 · 查看下载列表'
-                        : '下载中 · 查看下载列表',
-                  ),
-                );
-              }
-              final logged = canDownload(s);
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (task != null) Text(task['message']),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                    onPressed: preparing
-                        ? null
-                        : logged
-                        ? download
-                        : () => account(context),
-                    icon: Icon(logged ? Icons.download : Icons.person_outline),
-                    label: Text(
-                      preparing
-                          ? '正在准备…'
-                          : !logged
-                          ? '登录 Steam 后下载'
-                          : task != null
-                          ? '重试下载'
-                          : s['phase'] == 'running'
-                          ? '加入下载列表'
-                          : '下载${item.type == 'Scene' ? '场景' : item.type == 'Web' ? '网页' : '视频'} · ${item.formattedSize}',
-                    ),
-                  ),
-                ],
-              );
-            },
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: ValueListenableBuilder(
+                  valueListenable: snapshot,
+                  builder: mainAction,
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: MediaQuery.sizeOf(context).width < 350 ? 80 : 90,
+                child: SubscriptionButton(
+                  item,
+                  subscribedSession: widget.subscribedSession,
+                ),
+              ),
+            ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget mainAction(BuildContext context, Map s, Widget? _) {
+    if (widget.managed != null) {
+      return FilledButton.icon(
+        onPressed: () => Navigator.pop(context),
+        icon: Icon(typeIcon(widget.item.type)),
+        label: Text(switch (widget.item.type) {
+          'Web' => '管理网页壁纸',
+          'Scene' => '管理本地场景',
+          _ => '管理视频壁纸',
+        }),
+      );
+    }
+    if (local != null) {
+      if (local!['type'] == 'web') {
+        return FilledButton.icon(
+          onPressed: () {
+            final needsCover =
+                (local!['cover'] as String? ?? '').isEmpty &&
+                item.previewUrl.isNotEmpty;
+            showWebWallpaperSheet(
+              context,
+              local!,
+              coverFuture: needsCover
+                  ? backfillCover(item.id, previewUrl: item.previewUrl)
+                  : null,
+            );
+          },
+          icon: const Icon(Icons.language_rounded),
+          label: const Text('管理网页壁纸'),
+        );
+      }
+      if (local!['type'] == 'scene') {
+        return FilledButton.icon(
+          onPressed: () => showSceneWallpaperSheet(context, local!),
+          icon: const Icon(Icons.layers_outlined),
+          label: const Text('管理本地场景'),
+        );
+      }
+      return FilledButton.icon(
+        onPressed: () => play(context, local!),
+        icon: const Icon(Icons.play_arrow),
+        label: const Text('播放本地视频'),
+      );
+    }
+    if (!const ['Video', 'Scene', 'Web'].contains(item.type)) {
+      return const Text('暂不支持此作品类型', textAlign: TextAlign.center);
+    }
+    final task = downloads(s).where((row) => row['id'] == item.id).firstOrNull;
+    if (task != null && task['phase'] != 'failed') {
+      return FilledButton.icon(
+        onPressed: () => showDownloads(context),
+        icon: const Icon(Icons.downloading_rounded),
+        label: Text(
+          task['phase'] == 'paused'
+              ? '已暂停 · 查看下载'
+              : task['phase'] == 'waiting'
+              ? '已排队 · 查看下载'
+              : '下载中 · 查看下载',
+        ),
+      );
+    }
+    final logged = canDownload(s);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (task != null) Text(task['message']),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(54),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+          onPressed: preparing
+              ? null
+              : logged
+              ? download
+              : () => account(context),
+          icon: Icon(logged ? Icons.download : Icons.person_outline),
+          label: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              preparing
+                  ? '正在准备…'
+                  : !logged
+                  ? '登录 Steam 后下载'
+                  : task != null
+                  ? '重试下载'
+                  : s['phase'] == 'running'
+                  ? '加入下载列表'
+                  : '下载${item.type == 'Scene'
+                        ? '场景'
+                        : item.type == 'Web'
+                        ? '网页'
+                        : '视频'} · ${item.formattedSize}',
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

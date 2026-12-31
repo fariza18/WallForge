@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,7 +10,7 @@ import 'models/workshop_item.dart';
 import 'services/bridge.dart';
 import 'theme.dart';
 import 'video_cover.dart';
-import 'viewer.dart' show library, play;
+import 'viewer.dart' show play;
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -25,7 +26,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   String filter = 'video';
   int? revision;
   Future<VideoCovers>? videos;
-  ActiveWallpaper? _wallpaper;
+  List<ActiveWallpaper> _wallpaper = const [];
   int _wallpaperRequest = 0;
 
   @override
@@ -43,14 +44,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> _refreshWallpaper() async {
     if (videos == null) return;
     final request = ++_wallpaperRequest;
-    ActiveWallpaper? current;
     try {
-      current = await getActiveWallpaper();
+      final current = await getActiveWallpapers();
+      if (!mounted || current == null || request != _wallpaperRequest) return;
+      if (!listEquals(current, _wallpaper)) {
+        setState(() => _wallpaper = current);
+      }
     } on PlatformException {
-      current = null;
-    }
-    if (mounted && request == _wallpaperRequest && current != _wallpaper) {
-      setState(() => _wallpaper = current);
+      return;
     }
   }
 
@@ -347,7 +348,7 @@ class _LibraryTypePager extends StatefulWidget {
   final String filter;
   final bool locked;
   final VideoCovers covers;
-  final ActiveWallpaper? wallpaper;
+  final List<ActiveWallpaper> wallpaper;
   final int columns;
   final ValueNotifier<double> dockPosition;
   final ValueChanged<String> onFilterChanged;
@@ -363,7 +364,7 @@ class _LibraryTypePagerState extends State<_LibraryTypePager> {
 
   late final PageController _controller;
   late String _syncedFilter;
-  late int _wallpaperSlot = _findWallpaper();
+  late Map<String, List<int>> _pins = _findWallpapers();
   int? _animatingToPage;
   double _leftEdgeOverscroll = 0;
   bool _canHandoffToDownloads = false;
@@ -393,7 +394,10 @@ class _LibraryTypePagerState extends State<_LibraryTypePager> {
     if (!_controller.hasClients) return;
     final page = _controller.page;
     if (page != null) {
-      widget.dockPosition.value = page.clamp(0.0, (_order.length - 1).toDouble());
+      widget.dockPosition.value = page.clamp(
+        0.0,
+        (_order.length - 1).toDouble(),
+      );
     }
   }
 
@@ -402,17 +406,23 @@ class _LibraryTypePagerState extends State<_LibraryTypePager> {
     return index < 0 ? 0 : index;
   }
 
-  int _findWallpaper() {
-    final active = widget.wallpaper;
-    if (active == null) return -1;
+  Map<String, List<int>> _findWallpapers() {
+    final pins = <String, List<int>>{};
     final covers = widget.covers;
-    final indices = covers.groups.indices[active.type];
-    if (indices == null) return -1;
-    return indices.indexWhere((index) {
-      final row = covers.rows[index];
-      return row['id'] == active.id &&
-          (active.type == 'web' || row['path'] == active.path);
-    });
+    for (final active in widget.wallpaper) {
+      final indices = covers.groups.indices[active.type];
+      if (indices == null) continue;
+      final slot = indices.indexWhere((index) {
+        final row = covers.rows[index];
+        return row['id'] == active.id &&
+            (active.type == 'web' || row['path'] == active.path);
+      });
+      if (slot >= 0) (pins[active.type] ??= []).add(slot);
+    }
+    for (final slots in pins.values) {
+      slots.sort();
+    }
+    return pins;
   }
 
   @override
@@ -420,7 +430,7 @@ class _LibraryTypePagerState extends State<_LibraryTypePager> {
     super.didUpdateWidget(oldWidget);
     if (widget.covers != oldWidget.covers ||
         widget.wallpaper != oldWidget.wallpaper) {
-      _wallpaperSlot = _findWallpaper();
+      _pins = _findWallpapers();
     }
     if (widget.filter == _syncedFilter) return;
     _syncedFilter = widget.filter;
@@ -523,13 +533,16 @@ class _LibraryTypePagerState extends State<_LibraryTypePager> {
             if (indices == null) {
               return const Center(child: Text('暂无此类作品'));
             }
-            final pin = pageType == widget.wallpaper?.type ? _wallpaperSlot : -1;
+            final pins = _pins[pageType] ?? const <int>[];
             // 只调整展示位置，封面回填仍使用原始行号。
             Widget tile(int slot) {
-              if (slot == 0 && pin >= 0) {
-                return widget.itemBuilder(indices[pin], true);
+              if (slot < pins.length) {
+                return widget.itemBuilder(indices[pins[slot]], true);
               }
-              final source = slot <= pin ? slot - 1 : slot;
+              var source = slot - pins.length;
+              for (final pin in pins) {
+                if (source >= pin) source++;
+              }
               return widget.itemBuilder(indices[source], false);
             }
 

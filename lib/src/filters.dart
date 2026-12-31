@@ -204,8 +204,9 @@ class Filters {
 }
 
 class FilterSheet extends StatefulWidget {
-  const FilterSheet(this.initial, {super.key});
+  const FilterSheet(this.initial, {super.key, this.showMobile = true});
   final Filters initial;
+  final bool showMobile;
   @override
   State<FilterSheet> createState() => _FilterSheetState();
 }
@@ -244,21 +245,22 @@ class _FilterSheetState extends State<FilterSheet> {
                 section(
                   '类型',
                   extra: [
-                    _filterChip(
-                      context,
-                      label: mobileLabel,
-                      avatar: Icon(
-                        Icons.phone_android_rounded,
-                        size: 16,
-                        color: draft.mobileOnly
-                            ? Theme.of(context).colorScheme.onPrimary
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                    if (widget.showMobile)
+                      _filterChip(
+                        context,
+                        label: mobileLabel,
+                        avatar: Icon(
+                          Icons.phone_android_rounded,
+                          size: 16,
+                          color: draft.mobileOnly
+                              ? Theme.of(context).colorScheme.onPrimary
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        selected: draft.mobileOnly,
+                        onSelected: (value) => setState(() {
+                          draft = draft.withMobile(value);
+                        }),
                       ),
-                      selected: draft.mobileOnly,
-                      onSelected: (value) => setState(() {
-                        draft = draft.withMobile(value);
-                      }),
-                    ),
                   ],
                 ),
                 section('年龄分级'),

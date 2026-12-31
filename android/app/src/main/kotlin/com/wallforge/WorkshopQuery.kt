@@ -1,7 +1,30 @@
 package com.wallforge
 
 import `in`.dragonbra.javasteam.enums.EPublishedFileQueryType
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetUserFiles_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_QueryFiles_Request
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.PublishedFileDetails
+
+internal fun subscriptionQuery(steamId: Long, page: Int, byUpdate: Boolean): CPublishedFile_GetUserFiles_Request =
+    CPublishedFile_GetUserFiles_Request.newBuilder()
+        .setSteamid(steamId).setAppid(APP_ID).setFiletype(0).setType("mysubscriptions")
+        .setSortmethod(if (byUpdate) "lastupdated" else "subscriptiondate")
+        .setPage(page).setNumperpage(50).setLanguage(6)
+        .setReturnTags(true).setReturnShortDescription(true)
+        .setReturnVoteData(false).setReturnKvTags(false).build()
+
+internal fun workshopPage(files: List<PublishedFileDetails>, total: Int, perPage: Int): Map<String, Any> {
+    val rows = files.filter { it.consumerAppid == APP_ID && !it.banned && (!it.hasResult() || it.result == 1) }
+        .map { row ->
+            mapOf(
+                "consumer_appid" to row.consumerAppid, "publishedfileid" to row.publishedfileid.toString(),
+                "creator" to row.creator.toString(), "preview_url" to row.previewUrl, "title" to row.title,
+                "short_description" to row.shortDescription, "time_updated" to row.timeUpdated,
+                "file_size" to row.fileSize, "tags" to row.tagsList.map { mapOf("tag" to it.tag) },
+            )
+        }
+    return mapOf("results" to rows, "total_pages" to (total + perPage - 1) / perPage)
+}
 
 internal fun workshopQuery(
     text: String, page: Int, sort: String, days: Int?, required: List<String>,
