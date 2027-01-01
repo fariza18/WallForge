@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'author_page.dart';
 import 'cover.dart';
 import 'downloads.dart';
 import 'filters.dart';
@@ -245,10 +246,54 @@ class _DetailsState extends State<Details> {
                 Expanded(
                   child: FutureBuilder<String?>(
                     future: author,
-                    builder: (context, result) => SelectableText(
-                      result.data ?? item.creator,
-                      style: TextStyle(color: colors.onSurfaceVariant),
-                    ),
+                    builder: (context, result) {
+                      final name = result.data ?? item.creator;
+                      final canOpen = item.creatorId.isNotEmpty;
+                      return Align(
+                        alignment: Alignment.centerLeft,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: canOpen
+                              ? () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => AuthorPage(
+                                      widget.repo,
+                                      item.creatorId,
+                                      name,
+                                    ),
+                                  ),
+                                )
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: canOpen
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                if (canOpen)
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: colors.primary,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],

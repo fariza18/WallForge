@@ -328,6 +328,14 @@ class SteamSession(
         val data = result.body
         return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
     }
+
+    suspend fun authorWorks(authorId: Long, page: Int): Map<String, Any> {
+        val request = authorFilesQuery(authorId, page)
+        val result = published.getUserFiles(request).await()
+        result.result.requireSuccess("Steam 暂时无法提供作者作品列表")
+        val data = result.body
+        return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
+    }
 }
 
 internal suspend fun <T> pollAuthWithReconnect(

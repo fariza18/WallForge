@@ -11,7 +11,10 @@ internal fun subscriptionQuery(steamId: Long, page: Int, byUpdate: Boolean): CPu
 internal fun favoritesQuery(steamId: Long, page: Int): CPublishedFile_GetUserFiles_Request =
     userFilesQuery(steamId, page, "myfavorites", "lastupdated")
 
-private fun userFilesQuery(
+internal fun authorFilesQuery(steamId: Long, page: Int): CPublishedFile_GetUserFiles_Request =
+    userFilesQuery(steamId, page, "myfiles", "lastupdated")
+
+internal fun userFilesQuery(
     steamId: Long, page: Int, type: String, sort: String,
 ): CPublishedFile_GetUserFiles_Request =
     CPublishedFile_GetUserFiles_Request.newBuilder()

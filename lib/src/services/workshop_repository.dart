@@ -155,6 +155,14 @@ class WorkshopRepository {
     return _decodePage(data, page);
   }
 
+  Future<Results> authorWorks(String authorId, int page, CancelToken token) async {
+    final data = await _steamPage('workshopAuthorWorks', {
+      'authorId': authorId,
+      'page': page,
+    }, token);
+    return _decodePage(data, page);
+  }
+
   Future<Results> browse(
     String query,
     Filters filters,

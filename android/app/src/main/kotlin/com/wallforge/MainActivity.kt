@@ -349,7 +349,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         } else null
                         withSteamAccount { it.subscription(id, desired) }
                     }
-                    "workshopQuery", "workshopSubscriptions", "workshopFavorites" -> {
+                    "workshopSubscriptionStatuses" -> {
+                        val ids = call.argument<List<String>>("ids").orEmpty()
+                            .mapNotNull { it.toLongOrNull() }.filter { it > 0 }.distinct().take(100)
+                        if (ids.isEmpty()) emptyMap<String, Boolean>()
+                        else withSteamAccount { it.subscriptionStatuses(ids) }
+                    }
+                    "workshopQuery", "workshopSubscriptions", "workshopFavorites", "workshopAuthorWorks" -> {
                         val id = call.argument<Int>("requestId")!!
                         queries[id] = coroutineContext.job
                         try {
@@ -360,6 +366,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             } else if (call.method == "workshopFavorites") {
                                 val page = call.argument<Int>("page")!!
                                 withSteamAccount { it.favorites(page) }
+                            } else if (call.method == "workshopAuthorWorks") {
+                                val authorId = call.argument<String>("authorId")?.toLongOrNull()
+                                    ?.takeIf { it > 0 } ?: throw UserFailure("作者 ID 无效")
+                                val page = call.argument<Int>("page")!!
+                                withSteamAccount { it.authorWorks(authorId, page) }
                             } else queryWorkshop(call)
                         } finally {
                             queries.remove(id, coroutineContext.job)
@@ -494,7 +505,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(if(value == Unit) null else value)
             } catch(e: Exception) {
                 if (!isActive && (call.method == "workshopQuery" || call.method == "workshopSubscriptions" ||
-                        call.method == "workshopFavorites")) {
+                        call.method == "workshopFavorites" || call.method == "workshopAuthorWorks")) {
                     return@launch result.success(null)
                 }
                 AppLog.operation(call, started, error = e)
