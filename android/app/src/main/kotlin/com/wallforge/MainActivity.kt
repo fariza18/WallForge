@@ -355,6 +355,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (ids.isEmpty()) emptyMap<String, Boolean>()
                         else withSteamAccount { it.subscriptionStatuses(ids) }
                     }
+                    "workshopItemRating" -> {
+                        val id = call.argument<String>("id")?.toLongOrNull()?.takeIf { it > 0 }
+                            ?: throw UserFailure("作品 ID 无效")
+                        withSteamAccount { it.itemRating(id) }
+                    }
                     "workshopQuery", "workshopSubscriptions", "workshopFavorites", "workshopAuthorWorks" -> {
                         val id = call.argument<Int>("requestId")!!
                         queries[id] = coroutineContext.job
@@ -479,6 +484,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             segments[1] == "WallForge" &&
                             segments.none { it == ".." || it == "." }
                         if (!allowed) throw UserFailure("不支持打开该链接")
+                        val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(view)
+                        } catch (_: ActivityNotFoundException) {
+                            throw UserFailure("手机上没有可用的浏览器")
+                        }
+                        Unit
+                    }
+                    "openWorkshopPage" -> {
+                        val id = call.argument<String>("id").orEmpty()
+                        if (!VideoLibrary.validId(id)) throw UserFailure("作品 ID 无效")
+                        val uri = Uri.parse("https://steamcommunity.com/sharedfiles/filedetails/?id=$id")
                         val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         try {
                             startActivity(view)

@@ -1,6 +1,7 @@
 package com.wallforge
 
 import `in`.dragonbra.javasteam.enums.EPublishedFileQueryType
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetDetails_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetUserFiles_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_QueryFiles_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.PublishedFileDetails
@@ -13,6 +14,11 @@ internal fun favoritesQuery(steamId: Long, page: Int): CPublishedFile_GetUserFil
 
 internal fun authorFilesQuery(steamId: Long, page: Int): CPublishedFile_GetUserFiles_Request =
     userFilesQuery(steamId, page, "myfiles", "lastupdated")
+
+// 评分与统计走 Steam 服务端接口，不依赖 steamcommunity.com 网页。
+internal fun itemDetailsRequest(id: Long): CPublishedFile_GetDetails_Request =
+    CPublishedFile_GetDetails_Request.newBuilder()
+        .setAppid(APP_ID).addPublishedfileids(id).setIncludevotes(true).build()
 
 internal fun userFilesQuery(
     steamId: Long, page: Int, type: String, sort: String,

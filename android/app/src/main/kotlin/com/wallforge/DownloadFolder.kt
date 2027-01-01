@@ -9,6 +9,7 @@ import android.provider.DocumentsContract.Document
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -48,6 +49,8 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
     }
     private val preferences = context.getSharedPreferences("download_folder", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
+    private val appContext = context.applicationContext
+    private val externalFiles = appContext.getExternalFilesDir(null)
     private val selected get() = preferences.getString("selected", null)?.let(Uri::parse)
     override val custom get() = selected != null
 
@@ -321,7 +324,11 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
         if (extensions != null) {
             if (!hasExtension || name.substring(dot + 1).lowercase() !in extensions) return null
         } else if (hasExtension) return null
-        val stem = if (hasExtension) name.substring(0, dot) else name
+        return workshopIdFromStem(if (hasExtension) name.substring(0, dot) else name)
+    }
+
+    // 网页壁纸的镜像目录名为「标题 [作品ID]」（标题里可能带点，不按扩展名处理）。
+    private fun workshopIdFromStem(stem: String): String? {
         if (!stem.endsWith("]")) return null
         val open = stem.lastIndexOf(" [")
         if (open <= 0) return null
@@ -330,7 +337,8 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
 
     /**
      * 扫描自定义下载目录，把目录里已存在但索引里没有的作品（例如卸载重装后遗留的文件）按文件名
-     * 重新登记到本地库。只补充缺失或已失效的索引，不改动有效索引，也不修改任何文件。
+     * 重新登记到本地库：视频与场景重建索引；网页壁纸把镜像目录复制回应用私有目录后再登记。
+     * 只补充缺失或已失效的条目，不改动有效条目，也不修改或删除用户目录里的文件。
      * @return 新登记的作品数量
      */
     fun rescan(): Int {
@@ -359,7 +367,88 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
                 if (editor.commit()) adopted++
             }
         }
+        adopted += rescanWeb()
         return adopted
+    }
+
+    // 网页壁纸的本地库只读取应用私有目录，镜像目录只作备份；这里把遗留镜像复制回去并登记索引。
+    private fun rescanWeb(): Int {
+        val directory = categoryDirectory("web") ?: return 0
+        val documents = listDocuments(directory) ?: return 0
+        val candidates = mutableMapOf<String, Pair<Uri, DocumentInfo>>()
+        for ((uri, entry) in documents) {
+            if (entry.name.startsWith(".") || entry.mime != Document.MIME_TYPE_DIR) continue
+            val id = workshopIdFromStem(entry.name) ?: continue
+            val current = candidates[id]
+            if (current == null || (entry.lastModified ?: 0L) > (current.second.lastModified ?: 0L)) {
+                candidates[id] = uri to entry
+            }
+        }
+        var adopted = 0
+        val web = WebLibrary(appContext)
+        for ((id, candidate) in candidates) {
+            val (uri, entry) = candidate
+            val indexed = preferences.getString("web:$id", null)?.let(Uri::parse)?.let { sameDocument(it, uri) } == true
+            if (indexed && web.contains(id)) continue
+            try {
+                if (!web.contains(id) && !restoreWebMirror(id, entry.name, uri)) continue
+                val editor = preferences.edit()
+                    .putString("web:$id", uri.toString())
+                    .putString("name:web:$id", entry.name)
+                if (preferences.getLong("addedAt:web:$id", 0L) <= 0L) {
+                    editor.putLong("addedAt:web:$id", DownloadOrder.timestamp(0L, entry.lastModified))
+                }
+                if (editor.commit()) adopted++
+            } catch (error: Exception) {
+                AppLog.record(Event.FOLDER, error)
+            }
+        }
+        return adopted
+    }
+
+    private fun restoreWebMirror(id: String, name: String, source: Uri): Boolean {
+        val base = externalFiles?.resolve("网页") ?: return false
+        if (Files.isSymbolicLink(base.toPath())) return false
+        if (!base.isDirectory && !base.mkdirs()) return false
+        val target = base.resolve(id)
+        if (Files.isSymbolicLink(target.toPath())) return false
+        if (target.exists() && !target.deleteRecursively()) return false
+        if (!target.mkdirs()) return false
+        try {
+            copyMirror(source, target, "")
+            val title = name.substringBeforeLast(" [").trim()
+            if (title.isNotEmpty()) File(target, WebPaths.TITLE_FILE).writeText(title)
+            if (!WebLibrary(appContext).contains(id)) {
+                target.deleteRecursively()
+                return false
+            }
+            return true
+        } catch (error: Exception) {
+            target.deleteRecursively()
+            throw error
+        }
+    }
+
+    private fun copyMirror(source: Uri, targetRoot: File, relative: String) {
+        val children = listDocuments(source) ?: throw IOException("无法读取网页镜像")
+        for ((uri, entry) in children) {
+            if (relative.isEmpty() && entry.name == WebPaths.TITLE_FILE) continue
+            val child = if (relative.isEmpty()) entry.name else "$relative/${entry.name}"
+            val resolved = try {
+                WebPaths.resolve(targetRoot, child)
+            } catch (_: IllegalArgumentException) {
+                throw IOException("网页镜像路径无效")
+            }
+            if (entry.mime == Document.MIME_TYPE_DIR) {
+                if (!resolved.isDirectory && !resolved.mkdirs()) throw IOException()
+                copyMirror(uri, targetRoot, child)
+            } else {
+                resolved.parentFile?.mkdirs()
+                resolver.openInputStream(uri)?.use { input ->
+                    resolved.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IOException()
+            }
+        }
     }
 
     private fun forgetIfMissing(key: String, uri: Uri): Boolean {

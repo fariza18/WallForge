@@ -336,6 +336,22 @@ class SteamSession(
         val data = result.body
         return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
     }
+
+    suspend fun itemRating(id: Long): Map<String, Any> {
+        val result = published.getDetails(itemDetailsRequest(id)).await()
+        result.result.requireSuccess("Steam 暂时无法提供作品评分")
+        val item = result.body.publishedfiledetailsList.singleOrNull()
+        if (item == null || item.result != 1) throw UserFailure("作品不可用，请检查可见性")
+        val votes = item.voteData
+        return mapOf(
+            "score" to votes.score,
+            "votesUp" to votes.votesUp,
+            "votesDown" to votes.votesDown,
+            "subscriptions" to item.subscriptions,
+            "favorited" to item.favorited,
+            "views" to item.views,
+        )
+    }
 }
 
 internal suspend fun <T> pollAuthWithReconnect(

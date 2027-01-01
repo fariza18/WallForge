@@ -9,6 +9,7 @@ import 'package:html/parser.dart' as html;
 
 import '../filters.dart';
 import '../models/workshop_item.dart';
+import '../models/workshop_rating.dart';
 import 'bridge.dart';
 import 'app_log.dart';
 
@@ -161,6 +162,21 @@ class WorkshopRepository {
       'page': page,
     }, token);
     return _decodePage(data, page);
+  }
+
+  /// 评分与统计走原生 Steam 会话（不依赖 steamcommunity.com）；未登录或失败返回 null。
+  Future<WorkshopRating?> rating(String id) async {
+    try {
+      final data = await logOperation(
+        LogEvent.details,
+        () => channel.invokeMapMethod<String, dynamic>('workshopItemRating', {
+          'id': id,
+        }),
+      );
+      return data == null ? null : WorkshopRating.fromMap(data);
+    } on Exception {
+      return null;
+    }
   }
 
   Future<Results> browse(

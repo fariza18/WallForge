@@ -14,9 +14,11 @@ import 'movie_page.dart';
 import 'theme.dart';
 import 'scene_wallpaper_sheet.dart';
 import 'subscription_button.dart';
+import 'steam_workshop_button.dart';
 import 'video_cover.dart';
 import 'web_wallpaper_sheet.dart';
 import 'models/workshop_item.dart';
+import 'models/workshop_rating.dart';
 import 'services/workshop_repository.dart';
 import 'services/bridge.dart';
 
@@ -66,6 +68,7 @@ class _DetailsState extends State<Details> {
       item.creator == item.creatorId && item.creatorId.isNotEmpty
       ? widget.repo.author(item.creatorId)
       : null;
+  late final rating = widget.repo.rating(item.id);
   Map? local;
   bool preparing = false;
   @override
@@ -307,6 +310,7 @@ class _DetailsState extends State<Details> {
           Wrap(
             spacing: 7,
             runSpacing: 7,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               for (final t in item.tags.toSet())
                 if (t != 'Wallpaper')
@@ -326,7 +330,19 @@ class _DetailsState extends State<Details> {
                       ),
                     ),
                   ),
+              SteamWorkshopButton(itemId: item.id),
             ],
+          ),
+          FutureBuilder<WorkshopRating?>(
+            future: rating,
+            builder: (context, result) {
+              final value = result.data;
+              if (value == null) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: _RatingSummary(value),
+              );
+            },
           ),
           const Divider(height: 34),
           FutureBuilder(
@@ -482,6 +498,84 @@ class _DetailsState extends State<Details> {
           ),
         ),
       ],
+    );
+  }
+}
+
+String _compactCount(int value) {
+  if (value >= 100000000) return '${(value / 100000000).toStringAsFixed(1)}亿';
+  if (value >= 10000) return '${(value / 10000).toStringAsFixed(1)}万';
+  return value.toString();
+}
+
+class _RatingSummary extends StatelessWidget {
+  const _RatingSummary(this.rating);
+  final WorkshopRating rating;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final votes = rating.votes;
+    final stars = rating.roundedStars;
+    final stats = <String>[
+      if (rating.subscriptions > 0) '订阅 ${_compactCount(rating.subscriptions)}',
+      if (rating.favorited > 0) '收藏 ${_compactCount(rating.favorited)}',
+      if (rating.views > 0) '浏览 ${_compactCount(rating.views)}',
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              for (var i = 0; i < 5; i++)
+                Icon(
+                  votes == 0
+                      ? Icons.star_outline_rounded
+                      : stars >= i + 1
+                      ? Icons.star_rounded
+                      : stars >= i + 0.5
+                      ? Icons.star_half_rounded
+                      : Icons.star_outline_rounded,
+                  size: 20,
+                  color: votes == 0
+                      ? colors.outline
+                      : const Color(0xFFF5A623),
+                ),
+              const SizedBox(width: 6),
+              Text(
+                votes == 0 ? '暂无评分' : rating.stars.toStringAsFixed(1),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: colors.onSurface,
+                ),
+              ),
+              const Spacer(),
+              if (votes > 0)
+                Text(
+                  '${rating.votesUp} 赞 · ${rating.votesDown} 踩',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          if (stats.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              stats.join(' · '),
+              style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
