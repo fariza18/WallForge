@@ -14,23 +14,27 @@ class BrowseLayoutSettings {
     this.portraitColumns = 3,
     this.landscapeColumns = 4,
     this.browseMode = BrowseMode.infinite,
+    this.subscriptionsGrid = false,
   });
 
   final OrientationPreference orientation;
   final int portraitColumns;
   final int landscapeColumns;
   final BrowseMode browseMode;
+  final bool subscriptionsGrid;
 
   BrowseLayoutSettings copyWith({
     OrientationPreference? orientation,
     int? portraitColumns,
     int? landscapeColumns,
     BrowseMode? browseMode,
+    bool? subscriptionsGrid,
   }) => BrowseLayoutSettings(
     orientation: orientation ?? this.orientation,
     portraitColumns: portraitColumns ?? this.portraitColumns,
     landscapeColumns: landscapeColumns ?? this.landscapeColumns,
     browseMode: browseMode ?? this.browseMode,
+    subscriptionsGrid: subscriptionsGrid ?? this.subscriptionsGrid,
   );
 
   Map<String, Object> toMap() => {
@@ -38,6 +42,7 @@ class BrowseLayoutSettings {
     'portraitColumns': portraitColumns,
     'landscapeColumns': landscapeColumns,
     'browseMode': browseMode.name,
+    'subscriptionsGrid': subscriptionsGrid,
   };
 
   factory BrowseLayoutSettings.fromMap(Map map) => BrowseLayoutSettings(
@@ -55,6 +60,7 @@ class BrowseLayoutSettings {
       (value) => value.name == map['browseMode'],
       orElse: () => BrowseMode.infinite,
     ),
+    subscriptionsGrid: map['subscriptionsGrid'] == true,
   );
 }
 

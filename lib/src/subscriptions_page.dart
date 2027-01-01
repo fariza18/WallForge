@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'browse_controls.dart';
 import 'browse_header.dart';
+import 'cover.dart';
 import 'downloads.dart';
 import 'filters.dart';
+import 'layout_settings.dart';
 import 'light_curtain_refresh.dart';
 import 'models/workshop_item.dart';
 import 'services/bridge.dart';
@@ -18,9 +20,15 @@ import 'theme.dart';
 import 'viewer.dart';
 
 class SubscriptionsPage extends StatefulWidget {
-  const SubscriptionsPage(this.repo, this.workshopFilters, {super.key});
+  const SubscriptionsPage(
+    this.repo,
+    this.workshopFilters, {
+    super.key,
+    this.favorites = false,
+  });
   final WorkshopRepository repo;
   final Filters workshopFilters;
+  final bool favorites;
 
   @override
   State<SubscriptionsPage> createState() => _SubscriptionsPageState();
@@ -35,6 +43,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   int? session = snapshot.value['sessionRevision'];
   late Filters filters = _initialFilters();
   String query = '';
+  late bool favorites = widget.favorites;
   bool byUpdate = false;
   bool hasDownloads = downloads(snapshot.value).isNotEmpty;
   bool backToTop = false;
@@ -94,6 +103,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   void _onChange(SubscriptionChange change) {
+    // 订阅变更只会影响订阅列表；收藏列表与订阅状态无关。
+    if (favorites) return;
     if (!change.confirmedWrite && !items.containsKey(change.id)) return;
     if (change.subscribed) {
       if (items.containsKey(change.id)) return;
@@ -134,7 +145,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       error = null;
     });
     try {
-      final result = await widget.repo.subscriptions(next, byUpdate, request);
+      final result = favorites
+          ? await widget.repo.favorites(next, request)
+          : await widget.repo.subscriptions(next, byUpdate, request);
       if (request.isCancelled) return;
       next++;
       more = next <= result.pages;
@@ -171,6 +184,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           item.title.toLowerCase().contains(query) ||
           item.id.contains(query)) &&
       filters.accepts(item.tags);
+
+  void _switchMode(bool toFavorites) {
+    if (favorites == toFavorites) return;
+    setState(() {
+      favorites = toFavorites;
+      byUpdate = false;
+      search.clear();
+      query = '';
+    });
+    _refresh();
+  }
 
   void _submit() {
     FocusScope.of(context).unfocus();
@@ -224,14 +248,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       );
     }
+    final noun = favorites ? '收藏' : '订阅';
     if (visible.isEmpty && !loading && !more && error == null) {
       return SliverFillRemaining(
         hasScrollBody: false,
         child: items.isEmpty
-            ? StatusView(Icons.bookmarks_outlined, '暂无可查看的壁纸订阅', '刷新', _refresh)
+            ? StatusView(
+                Icons.bookmarks_outlined,
+                favorites ? '暂无可查看的收藏作品' : '暂无可查看的壁纸订阅',
+                '刷新',
+                _refresh,
+              )
             : query.isEmpty
-            ? StatusView(Icons.tune_rounded, '当前筛选下没有订阅作品', '调整筛选', _adjust)
-            : StatusView(Icons.search_off_rounded, '没有匹配的订阅作品', '清除搜索', () {
+            ? StatusView(Icons.tune_rounded, '当前筛选下没有$noun作品', '调整筛选', _adjust)
+            : StatusView(Icons.search_off_rounded, '没有匹配的$noun作品', '清除搜索', () {
                 search.clear();
                 _submit();
               }),
@@ -241,7 +271,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       return SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Center(child: Text('正在搜索订阅 · 已加载 ${next - 1} 页')),
+          child: Center(child: Text('正在搜索$noun · 已加载 ${next - 1} 页')),
         ),
       );
     }
@@ -264,72 +294,133 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       adjust: _adjust,
       filters: widget.workshopFilters,
       changeFilters: (filters) => Navigator.pop(context, filters),
-      sortOptions: const ['最近订阅', '最近更新'],
-      sortIndex: byUpdate ? 1 : 0,
+      sortOptions: favorites ? const ['最近更新'] : const ['最近订阅', '最近更新'],
+      sortIndex: favorites ? 0 : (byUpdate ? 1 : 0),
       changeSort: (index) {
-        if (byUpdate == (index == 1)) return;
+        if (favorites || byUpdate == (index == 1)) return;
         setState(() => byUpdate = index == 1);
         _refresh();
       },
+      openSubscriptions: favorites ? () => _switchMode(false) : null,
+      openFavorites: favorites ? null : () => _switchMode(true),
+      favorites: favorites,
     );
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLowest,
-      floatingActionButton: backToTop
-          ? FloatingActionButton.small(
-              tooltip: '回到顶部',
-              onPressed: () => scroll.animateTo(
-                0,
-                duration: const Duration(milliseconds: 400),
-                curve: Curves.easeOutCubic,
-              ),
-              child: const Icon(Icons.arrow_upward_rounded),
-            )
-          : null,
-      body: SafeArea(
-        child: LightCurtainRefresh(
-          onRefresh: () async {
-            if (blocked != null) throw StateError('无法刷新');
-            await _refresh();
-            if (mounted && (error != null || blocked != null)) {
-              throw StateError('无法刷新');
-            }
-          },
-          child: CustomScrollView(
-            controller: scroll,
-            physics: const AlwaysScrollableScrollPhysics(),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            slivers: [
-              ...browseHeader(
-                context,
-                controls: controls,
-                hasDownloads: hasDownloads,
-              ),
-              SliverList.builder(
-                itemCount: visible.length,
-                itemBuilder: (context, i) {
-                  final item = visible[i];
-                  final subscribedSession = session;
-                  return SubscriptionTile(
-                    item,
-                    key: ValueKey(item.id),
-                    open: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => Details(
-                          item,
-                          widget.repo,
-                          subscribedSession: subscribedSession,
-                        ),
+    return ValueListenableBuilder<BrowseLayoutSettings>(
+      valueListenable: browseLayoutSettings,
+      builder: (context, layout, _) {
+        final orientation = MediaQuery.orientationOf(context);
+        final landscape = orientation == Orientation.landscape;
+        final width =
+            MediaQuery.sizeOf(context).width -
+            MediaQuery.paddingOf(context).horizontal -
+            32;
+        final columns = browseGridColumns(
+          width: width,
+          orientation: orientation,
+          portraitColumns: layout.portraitColumns,
+          landscapeColumns: layout.landscapeColumns,
+        );
+        return Scaffold(
+          backgroundColor: Theme.of(
+            context,
+          ).colorScheme.surfaceContainerLowest,
+          floatingActionButton: backToTop
+              ? FloatingActionButton.small(
+                  tooltip: '回到顶部',
+                  onPressed: () => scroll.animateTo(
+                    0,
+                    duration: const Duration(milliseconds: 400),
+                    curve: Curves.easeOutCubic,
+                  ),
+                  child: const Icon(Icons.arrow_upward_rounded),
+                )
+              : null,
+          body: SafeArea(
+            child: LightCurtainRefresh(
+              onRefresh: () async {
+                if (blocked != null) throw StateError('无法刷新');
+                await _refresh();
+                if (mounted && (error != null || blocked != null)) {
+                  throw StateError('无法刷新');
+                }
+              },
+              child: CustomScrollView(
+                controller: scroll,
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  ...browseHeader(
+                    context,
+                    controls: controls,
+                    hasDownloads: hasDownloads,
+                  ),
+                  if (layout.subscriptionsGrid)
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        landscape ? 3 : 0,
+                        16,
+                        0,
                       ),
+                      sliver: SliverGrid.builder(
+                        gridDelegate: WorkshopGrid(
+                          visible.length,
+                          columns,
+                          landscape,
+                          (_, _, _) {},
+                        ),
+                        itemCount: visible.length,
+                        itemBuilder: (context, i) {
+                          final item = visible[i];
+                          final subscribedSession = session;
+                          return WallpaperTile(
+                            item,
+                            key: ValueKey(item.id),
+                            compact: !landscape && columns >= 4,
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => Details(
+                                  item,
+                                  widget.repo,
+                                  subscribedSession: subscribedSession,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    )
+                  else
+                    SliverList.builder(
+                      itemCount: visible.length,
+                      itemBuilder: (context, i) {
+                        final item = visible[i];
+                        final subscribedSession = session;
+                        return SubscriptionTile(
+                          item,
+                          key: ValueKey(item.id),
+                          open: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => Details(
+                                item,
+                                widget.repo,
+                                subscribedSession: subscribedSession,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                  );
-                },
+                  _footer(),
+                ],
               ),
-              _footer(),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

@@ -418,6 +418,63 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                '订阅视图',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SegmentedButton<bool>(
+                                style: segmentStyle,
+                                showSelectedIcon: false,
+                                segments: const [
+                                  ButtonSegment(
+                                    value: false,
+                                    label: Text(
+                                      '单列列表',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  ButtonSegment(
+                                    value: true,
+                                    label: Text(
+                                      '多列网格',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                                selected: {layout.subscriptionsGrid},
+                                onSelectionChanged: savingLayout
+                                    ? null
+                                    : (selection) => updateLayout(
+                                        layout.copyWith(
+                                          subscriptionsGrid: selection.single,
+                                        ),
+                                      ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                '多列网格沿用上方「竖屏每行 / 横屏每行」的列数设置',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),

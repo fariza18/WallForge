@@ -298,6 +298,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             "portraitColumns" to prefs.getInt("portrait_columns", 3),
                             "landscapeColumns" to prefs.getInt("landscape_columns", 4),
                             "browseMode" to (prefs.getString("browse_mode", "infinite") ?: "infinite"),
+                            "subscriptionsGrid" to prefs.getBoolean("subscriptions_grid", false),
                         )
                     }
                     "layoutSet" -> {
@@ -305,6 +306,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val columns = call.argument<Int>("portraitColumns")
                         val landscapeColumns = call.argument<Int>("landscapeColumns") ?: 4
                         val browseMode = call.argument<String>("browseMode") ?: "infinite"
+                        val subscriptionsGrid = call.argument<Boolean>("subscriptionsGrid") == true
                         if (orientation !in setOf("system", "portrait", "landscape")) {
                             throw UserFailure("屏幕方向设置无效")
                         }
@@ -323,6 +325,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             .putInt("portrait_columns", columns!!)
                             .putInt("landscape_columns", landscapeColumns)
                             .putString("browse_mode", browseMode)
+                            .putBoolean("subscriptions_grid", subscriptionsGrid)
                             .apply()
                         Unit
                     }
@@ -346,7 +349,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         } else null
                         withSteamAccount { it.subscription(id, desired) }
                     }
-                    "workshopQuery", "workshopSubscriptions" -> {
+                    "workshopQuery", "workshopSubscriptions", "workshopFavorites" -> {
                         val id = call.argument<Int>("requestId")!!
                         queries[id] = coroutineContext.job
                         try {
@@ -354,6 +357,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 val page = call.argument<Int>("page")!!
                                 val byUpdate = call.argument<Boolean>("byUpdate") == true
                                 withSteamAccount { it.subscriptions(page, byUpdate) }
+                            } else if (call.method == "workshopFavorites") {
+                                val page = call.argument<Int>("page")!!
+                                withSteamAccount { it.favorites(page) }
                             } else queryWorkshop(call)
                         } finally {
                             queries.remove(id, coroutineContext.job)
@@ -487,7 +493,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 AppLog.operation(call, started, value)
                 result.success(if(value == Unit) null else value)
             } catch(e: Exception) {
-                if (!isActive && (call.method == "workshopQuery" || call.method == "workshopSubscriptions")) {
+                if (!isActive && (call.method == "workshopQuery" || call.method == "workshopSubscriptions" ||
+                        call.method == "workshopFavorites")) {
                     return@launch result.success(null)
                 }
                 AppLog.operation(call, started, error = e)

@@ -59,6 +59,7 @@ List<Widget> browseHeader(
                       submit: controls.submit,
                       adjust: controls.adjust,
                       subscriptions: controls.subscriptions,
+                      favorites: controls.favorites,
                       compact: true,
                     ),
                   ),

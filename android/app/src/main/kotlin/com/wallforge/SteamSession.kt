@@ -319,6 +319,15 @@ class SteamSession(
         val data = result.body
         return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
     }
+
+    suspend fun favorites(page: Int): Map<String, Any> {
+        val id = client.steamID?.convertToUInt64() ?: throw UserFailure("请先登录 Steam")
+        val request = favoritesQuery(id, page)
+        val result = published.getUserFiles(request).await()
+        result.result.requireSuccess("Steam 暂时无法提供收藏列表")
+        val data = result.body
+        return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
+    }
 }
 
 internal suspend fun <T> pollAuthWithReconnect(

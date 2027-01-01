@@ -419,6 +419,21 @@ class _HomeState extends State<WorkshopHomePage> {
     if (mounted && next != null && next != filters) applyFilters(next);
   }
 
+  Future<void> openFavorites() async {
+    FocusScope.of(context).unfocus();
+    previewPriority.clearGrid();
+    final next = await Navigator.push<Filters>(
+      context,
+      PageRouteBuilder(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) =>
+            SubscriptionsPage(repo, filters, favorites: true),
+      ),
+    );
+    if (mounted && next != null && next != filters) applyFilters(next);
+  }
+
   @override
   Widget build(BuildContext context) {
     final initial = loading && items.isEmpty;
@@ -442,6 +457,7 @@ class _HomeState extends State<WorkshopHomePage> {
       adjust: adjust,
       filters: filters,
       openSubscriptions: openSubscriptions,
+      openFavorites: openFavorites,
       sortOptions: [
         for (final r in Ranking.values) r.label,
         if (_canSortSize) ...['本页体积从小到大', '本页体积从大到小'],

@@ -20,6 +20,8 @@ class BrowseControls extends StatelessWidget {
     required this.sortIndex,
     required this.changeSort,
     this.openSubscriptions,
+    this.openFavorites,
+    this.favorites = false,
     this.shortLabel,
   });
   final bool showSearch;
@@ -28,6 +30,8 @@ class BrowseControls extends StatelessWidget {
   final Filters filters;
   final ValueChanged<Filters> changeFilters;
   final VoidCallback? openSubscriptions;
+  final VoidCallback? openFavorites;
+  final bool favorites;
   final List<String> sortOptions;
   final int sortIndex;
   final String? shortLabel;
@@ -48,7 +52,7 @@ class BrowseControls extends StatelessWidget {
 
   void select(String key) {
     if (key == quickType) {
-      if (subscriptions) changeFilters(filters);
+      if (subscriptions || favorites) changeFilters(filters);
       return;
     }
     changeFilters(
@@ -63,7 +67,7 @@ class BrowseControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final type = subscriptions ? null : quickType;
+    final type = (subscriptions || favorites) ? null : quickType;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -73,6 +77,7 @@ class BrowseControls extends StatelessWidget {
             submit: submit,
             adjust: adjust,
             subscriptions: subscriptions,
+            favorites: favorites,
           ),
           const SizedBox(height: 2),
         ],
@@ -80,8 +85,12 @@ class BrowseControls extends StatelessWidget {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final scaler = MediaQuery.textScalerOf(context);
-            final iconOnly = width < 260 + scaler.scale(13) * 5;
             final tabWidth = width >= 356 ? 48.0 : 44.0;
+            // 全部/类型（4 个）+ 订阅 + 收藏共 6 个标签；宽度不够时排序只留图标，
+            // 保证所有标签在横屏紧凑工具栏里也能一屏显示，不用横向滑动。
+            final tabStrip = (quickTypes.length + 2) * tabWidth + 8;
+            final sortLabel = 33 + scaler.scale(13) * 5;
+            final iconOnly = width < tabStrip + sortLabel;
             Widget tab(String label, bool active, VoidCallback? onTap) =>
                 Semantics(
                   selected: active,
@@ -142,6 +151,7 @@ class BrowseControls extends StatelessWidget {
                           color: colors.outlineVariant,
                         ),
                         tab('订阅', subscriptions, openSubscriptions),
+                        tab('收藏', favorites, openFavorites),
                       ],
                     ),
                   ),
@@ -172,10 +182,11 @@ class BrowseSearch extends StatelessWidget {
     required this.adjust,
     this.compact = false,
     this.subscriptions = false,
+    this.favorites = false,
   });
   final TextEditingController search;
   final VoidCallback submit, adjust;
-  final bool compact, subscriptions;
+  final bool compact, subscriptions, favorites;
   @override
   Widget build(BuildContext context) {
     final side = compact ? 34.0 : 40.0;
@@ -197,7 +208,11 @@ class BrowseSearch extends StatelessWidget {
                   horizontal: 10,
                   vertical: compact ? 5 : 7,
                 ),
-                hintText: subscriptions ? '搜索我的订阅' : '搜索工坊 / 输入作品 ID',
+                hintText: subscriptions
+                    ? '搜索我的订阅'
+                    : favorites
+                    ? '搜索我的收藏'
+                    : '搜索工坊 / 输入作品 ID',
                 hintStyle: TextStyle(
                   fontSize: font,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

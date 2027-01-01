@@ -150,6 +150,11 @@ class WorkshopRepository {
     return _decodePage(data, page);
   }
 
+  Future<Results> favorites(int page, CancelToken token) async {
+    final data = await _steamPage('workshopFavorites', {'page': page}, token);
+    return _decodePage(data, page);
+  }
+
   Future<Results> browse(
     String query,
     Filters filters,

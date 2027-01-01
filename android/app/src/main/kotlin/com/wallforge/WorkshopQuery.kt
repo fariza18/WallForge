@@ -6,9 +6,17 @@ import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfile
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.PublishedFileDetails
 
 internal fun subscriptionQuery(steamId: Long, page: Int, byUpdate: Boolean): CPublishedFile_GetUserFiles_Request =
+    userFilesQuery(steamId, page, "mysubscriptions", if (byUpdate) "lastupdated" else "subscriptiondate")
+
+internal fun favoritesQuery(steamId: Long, page: Int): CPublishedFile_GetUserFiles_Request =
+    userFilesQuery(steamId, page, "myfavorites", "lastupdated")
+
+private fun userFilesQuery(
+    steamId: Long, page: Int, type: String, sort: String,
+): CPublishedFile_GetUserFiles_Request =
     CPublishedFile_GetUserFiles_Request.newBuilder()
-        .setSteamid(steamId).setAppid(APP_ID).setFiletype(0).setType("mysubscriptions")
-        .setSortmethod(if (byUpdate) "lastupdated" else "subscriptiondate")
+        .setSteamid(steamId).setAppid(APP_ID).setFiletype(0).setType(type)
+        .setSortmethod(sort)
         .setPage(page).setNumperpage(50).setLanguage(6)
         .setReturnTags(true).setReturnShortDescription(true)
         .setReturnVoteData(false).setReturnKvTags(false).build()
