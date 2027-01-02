@@ -92,16 +92,40 @@ class DownloadService : Service() {
                     val job = launch(start = CoroutineStart.LAZY) {
                         try {
                             download(task)
-                        } catch (_: TimeoutCancellationException) {
+                        } catch (e: TimeoutCancellationException) {
                             fault = Fault.TIMEOUT
+                            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                                PrivacyLog.debug(
+                                    "下载任务超时",
+                                    "#${task.number} id=${task.id} type=${task.type.wireName} " +
+                                        "err=${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                                    failed = true,
+                                )
+                            }
                             failure = "Steam 响应超时，请重试"
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: OutOfMemoryError) {
+                        } catch (e: OutOfMemoryError) {
                             fault = Fault.OTHER
+                            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                                PrivacyLog.debug(
+                                    "下载任务内存不足",
+                                    "#${task.number} id=${task.id} type=${task.type.wireName} " +
+                                        "err=${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                                    failed = true,
+                                )
+                            }
                             failure = "设备内存不足，无法完成此任务"
                         } catch (e: Exception) {
                             fault = Fault.of(e)
+                            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                                PrivacyLog.debug(
+                                    "下载任务失败",
+                                    "#${task.number} id=${task.id} type=${task.type.wireName} " +
+                                        "err=${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                                    failed = true,
+                                )
+                            }
                             failure = when (e) {
                                 is UserFailure, is ContentNodeUnavailable -> e.message ?: "下载失败"
                                 else -> "下载失败，请检查网络和存储空间"
@@ -294,9 +318,19 @@ class DownloadService : Service() {
             }
             withContext(Dispatchers.IO) {
                 suspend fun transferFiles(stage: File) {
-                    val download = VideoDownload(steam, task) {
-                        try { connectivity.activeNetwork?.networkHandle } catch (_: RuntimeException) { null }
-                    }
+                    val download = VideoDownload(
+                        steam,
+                        task,
+                        networkHandle = {
+                            try { connectivity.activeNetwork?.networkHandle } catch (_: RuntimeException) { null }
+                        },
+                        reconnectSession = { stale ->
+                            withContext(Dispatchers.Main) {
+                                if (!runtime.canAutoReconnectForDownload) null
+                                else runtime.sessionForDownload(app, stale).also { steam = it }
+                            }
+                        },
+                    )
                     var sampler: Job? = null
                     val status: suspend (String) -> Unit = { message ->
                         withContext(Dispatchers.Main) {

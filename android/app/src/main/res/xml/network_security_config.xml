@@ -5,6 +5,5 @@
         <domain includeSubdomains="false">dl.steam.clngaa.com</domain>
         <domain includeSubdomains="false">st.dl.eccdnx.com</domain>
         <domain includeSubdomains="false">xz.pphimalayanrt.com</domain>
-        <domain includeSubdomains="false">files.steam.nsclouds.cn</domain>
     </domain-config>
 </network-security-config>

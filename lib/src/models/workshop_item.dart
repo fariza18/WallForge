@@ -52,4 +52,18 @@ class WorkshopItem {
   String? get resolutionTag => tags.where(resolutions.containsKey).firstOrNull;
   String? get resolution => resolutions[resolutionTag];
   String get formattedSize => fileSize <= 0 ? '体积未知' : formatMB(fileSize);
+
+  Map<String, dynamic> toCacheJson() => {
+    'publishedfileid': id,
+    'title': title,
+    'preview_url': previewUrl,
+    'short_description': description,
+    'file_size': fileSize,
+    'creator': creatorId,
+    if (creator.isNotEmpty && creator != creatorId) 'creator_name': creator,
+    'time_updated': updatedAt,
+    'tags': [
+      for (final tag in tags) {'tag': tag},
+    ],
+  };
 }

@@ -22,58 +22,113 @@ import kotlinx.coroutines.withContext
 internal val logVersion = "${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE}" +
     if (BuildConfig.TRANSFER_LOGS) "-D3" else ""
 
-internal class LogFiles(private val root: File, limit: Int = 1536 * 1024, private val maxRows: Int = 6000) {
+internal val defaultLogLimit = if (BuildConfig.TRANSFER_LOGS) 4 * 1024 * 1024 else 1536 * 1024
+internal val defaultLogMaxRows = if (BuildConfig.TRANSFER_LOGS) 12_000 else 6_000
+
+internal class LogFiles(
+    private val root: File,
+    limit: Int = defaultLogLimit,
+    private val maxRows: Int = defaultLogMaxRows,
+) {
+    private companion object {
+        const val MAGIC_V2 = -0x57464C32 // negative sentinel; v1 header starts with non-negative head
+        const val HEADER_V1 = 8
+        const val HEADER_V2 = 16
+        const val LEGACY_CAPACITY = 1536 * 1024 - HEADER_V1
+    }
+
     private val file = root.resolve("diagnostics.ring")
-    private val header = 8
-    private val capacity = limit - header
+    private val capacity = (limit - HEADER_V2).coerceAtLeast(64)
     private val format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
     private val sizes = ArrayDeque<Int>()
     private var head = 0
     private var used = 0
     private var indexed = false
 
-    private fun RandomAccessFile.contents(): ByteArray {
+    private data class RingSnapshot(val bytes: ByteArray, val headerSize: Int, val storedCapacity: Int)
+
+    private fun RandomAccessFile.readSnapshot(): RingSnapshot {
         seek(0)
-        head = readInt()
-        used = readInt()
-        if (head !in 0 until capacity || used !in 0..capacity) throw IOException()
+        val firstInt = readInt()
+        val headerSize: Int
+        val storedCapacity: Int
+        if (firstInt == MAGIC_V2) {
+            if (length() < HEADER_V2) throw IOException()
+            headerSize = HEADER_V2
+            storedCapacity = readInt()
+            head = readInt()
+            used = readInt()
+            if (storedCapacity !in 64..(64 * 1024 * 1024)) throw IOException()
+        } else {
+            headerSize = HEADER_V1
+            val availableTotal = (length() - HEADER_V1).coerceAtLeast(0L)
+            storedCapacity = maxOf(LEGACY_CAPACITY, availableTotal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            head = firstInt
+            used = readInt()
+        }
+        if (head !in 0 until storedCapacity || used !in 0..storedCapacity) throw IOException()
         // Until the first wrap, a stale length can point past the last committed byte.
-        val available = length() - header
-        if (available < capacity) used = used.coerceAtMost((available - head).coerceAtLeast(0).toInt())
+        val available = length() - headerSize
+        if (available < storedCapacity) used = used.coerceAtMost((available - head).coerceAtLeast(0).toInt())
         val data = ByteArray(used)
-        val first = minOf(used, capacity - head)
-        seek((header + head).toLong())
+        val first = minOf(used, storedCapacity - head)
+        seek((headerSize + head).toLong())
         readFully(data, 0, first)
-        seek(header.toLong())
+        seek(headerSize.toLong())
         readFully(data, first, used - first)
-        return if (data.isEmpty() || data.last() == '\n'.code.toByte()) data
+        val trimmed = if (data.isEmpty() || data.last() == '\n'.code.toByte()) data
             else data.copyOf(data.lastIndexOf('\n'.code.toByte()) + 1)
+        return RingSnapshot(trimmed, headerSize, storedCapacity)
     }
 
     private fun RandomAccessFile.saveHeader() {
         seek(0)
-        write(ByteBuffer.allocate(header).putInt(head).putInt(used).array())
+        write(
+            ByteBuffer.allocate(HEADER_V2)
+                .putInt(MAGIC_V2)
+                .putInt(capacity)
+                .putInt(head)
+                .putInt(used)
+                .array(),
+        )
     }
 
     private fun RandomAccessFile.indexRows() {
         sizes.clear()
         head = 0
         used = 0
-        if (length() >= header) {
-            val bytes = try {
-                contents()
+        if (length() >= HEADER_V1) {
+            val snapshot = try {
+                readSnapshot()
             } catch (_: IOException) {
                 setLength(0)
                 head = 0
                 used = 0
-                byteArrayOf()
+                null
             }
-            var start = 0
-            for (i in bytes.indices) if (bytes[i] == '\n'.code.toByte()) {
-                sizes.addLast(i + 1 - start)
-                start = i + 1
+            if (snapshot != null) {
+                val bytes = snapshot.bytes
+                var start = 0
+                for (i in bytes.indices) if (bytes[i] == '\n'.code.toByte()) {
+                    sizes.addLast(i + 1 - start)
+                    start = i + 1
+                }
+                used = start
+                if (snapshot.headerSize != HEADER_V2 || snapshot.storedCapacity != capacity) {
+                    // Rewrite legacy v1 or resized ring linearly into the current v2 layout.
+                    var drop = 0
+                    while (sizes.size > maxRows || used - drop > capacity) {
+                        drop += sizes.removeFirst()
+                    }
+                    val kept = if (drop == 0 && start == bytes.size) bytes else bytes.copyOfRange(drop, start)
+                    head = 0
+                    used = kept.size
+                    setLength((HEADER_V2 + kept.size).toLong())
+                    seek(HEADER_V2.toLong())
+                    write(kept)
+                    saveHeader()
+                }
             }
-            used = start
         }
         indexed = true
     }
@@ -86,7 +141,7 @@ internal class LogFiles(private val root: File, limit: Int = 1536 * 1024, privat
         if (line.size > capacity) throw IOException()
         try {
             RandomAccessFile(file, "rw").use { out ->
-                if (!indexed || out.length() < header) out.indexRows()
+                if (!indexed || out.length() < HEADER_V2) out.indexRows()
                 val previous = used
                 while (sizes.size >= maxRows || used + line.size > capacity) {
                     val removed = sizes.removeFirst()
@@ -94,13 +149,13 @@ internal class LogFiles(private val root: File, limit: Int = 1536 * 1024, privat
                     used -= removed
                 }
                 // Commit eviction before overwriting any part of the oldest row.
-                if (used < previous || out.length() < header) out.saveHeader()
+                if (used < previous || out.length() < HEADER_V2) out.saveHeader()
                 val tail = (head + used) % capacity
                 val first = minOf(line.size, capacity - tail)
-                out.seek((header + tail).toLong())
+                out.seek((HEADER_V2 + tail).toLong())
                 out.write(line, 0, first)
                 if (first < line.size) {
-                    out.seek(header.toLong())
+                    out.seek(HEADER_V2.toLong())
                     out.write(line, first, line.size - first)
                 }
                 used += line.size
@@ -114,9 +169,9 @@ internal class LogFiles(private val root: File, limit: Int = 1536 * 1024, privat
     }
 
     fun read(): List<List<String>> {
-        if (file.length() < header) return emptyList()
+        if (file.length() < HEADER_V1) return emptyList()
         val data = try {
-            RandomAccessFile(file, "r").use { it.contents() }
+            RandomAccessFile(file, "r").use { it.readSnapshot().bytes }
         } catch (_: IOException) {
             indexed = false
             runCatching { file.delete() }
@@ -150,13 +205,27 @@ internal object AppLog {
 
     fun initialize(context: Context, recordStart: Boolean = true) {
         if (store != null) return
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
+        PrivacyLog.init(app)
         if (BuildConfig.TRANSFER_LOGS) transfers = TransferFiles(context.noBackupFilesDir)
         store = LogFiles(context.noBackupFilesDir)
         if (recordStart) record(Event.START)
     }
 
-    fun record(event: Event, error: Throwable? = null) = write(Diagnostic(event, error?.let(Fault::of)))
+    fun record(event: Event, error: Throwable? = null) {
+        write(Diagnostic(event, error?.let(Fault::of)))
+        if (error != null && BuildConfig.PRIVATE_DIAGNOSTICS) {
+            val detail = buildString {
+                append(error.javaClass.simpleName)
+                if (error is UserFailure && error.steamResult != null) append(" steam=${error.steamResult}")
+                error.message?.takeIf(String::isNotBlank)?.let {
+                    append(": ").append(PrivacyLog.scrubSecretText(it).take(240))
+                }
+            }
+            PrivacyLog.debug("${event.area}/${event.title}", detail, failed = true)
+        }
+    }
 
     // A provider-only process has no activity and must not create a synthetic launch event.
     suspend fun snapshot(root: File): Pair<List<List<String>>, Boolean> = withContext(worker) {
@@ -268,6 +337,17 @@ internal object AppLog {
             else -> null
         }
         write(Diagnostic(event, error?.let(Fault::of), ms = elapsedMs(started), steamResult = steamResult))
+        if (error != null && BuildConfig.PRIVATE_DIAGNOSTICS) {
+            val detail = buildString {
+                append("method=${call.method} ")
+                append(error.javaClass.simpleName)
+                if (steamResult != null) append(" steam=$steamResult")
+                error.message?.takeIf(String::isNotBlank)?.let {
+                    append(": ").append(PrivacyLog.scrubSecretText(it).take(240))
+                }
+            }
+            PrivacyLog.debug("${event.area}/${event.title}", detail, failed = true)
+        }
     }
 }
 

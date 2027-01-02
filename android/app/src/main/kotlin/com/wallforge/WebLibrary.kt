@@ -44,7 +44,7 @@ internal object WebPaths {
 internal interface WebDownloads {
     val custom: Boolean
     fun hasWebMirror(id: String): Boolean
-    fun mirrorWeb(id: String, title: String, source: File)
+    suspend fun mirrorWeb(id: String, title: String, source: File)
     fun deleteWeb(id: String, title: String)
 }
 
@@ -54,6 +54,7 @@ internal class WebLibrary private constructor(
     private val hasOtherWork: (String) -> Boolean,
     private val modernLayout: Boolean,
     private val downloadFolder: WebDownloads?,
+    private val clearWebCache: () -> Unit,
 ) {
     constructor(context: Context) : this(
         context.getExternalFilesDir(null),
@@ -66,12 +67,18 @@ internal class WebLibrary private constructor(
         { VideoLibrary(context).contains(it) || SceneLibrary(context).contains(it) },
         true,
         DownloadFolder(context),
+        { WebWallpaperRuntime.clearDiskCache(context) },
     )
-    internal constructor(external: File?, modernLayout: Boolean = false, downloadFolder: WebDownloads? = null) :
+    internal constructor(
+        external: File?,
+        modernLayout: Boolean = false,
+        downloadFolder: WebDownloads? = null,
+        clearWebCache: () -> Unit = {},
+    ) :
         this(external, {}, { id ->
             external != null && (VideoLibrary(external, external.resolve("internal"), modernLayout).contains(id) ||
                 SceneLibrary(external, true).contains(id))
-        }, modernLayout, downloadFolder)
+        }, modernLayout, downloadFolder, clearWebCache)
     private val root get() = external?.resolve(if (modernLayout) "网页" else "web")
     private val legacyRoot get() = external?.resolve("web")
 
@@ -84,7 +91,7 @@ internal class WebLibrary private constructor(
 
     fun downloadComplete(id: String) = contains(id) && missingMirror(id) == null
 
-    fun ensureCustomMirror(id: String): Boolean {
+    suspend fun ensureCustomMirror(id: String): Boolean {
         val target = missingMirror(id) ?: return false
         target.mirrorWeb(id, mirrorTitle(id), folder(id))
         return true
@@ -143,15 +150,28 @@ internal class WebLibrary private constructor(
 
     fun list(): List<Map<String, Any>> = orderedEntries().map { it.row }
 
-    fun unfinished(): List<DownloadTask> = external?.listFiles().orEmpty().mapNotNull { dir ->
+    fun unfinished(): List<DownloadTask> = external?.takeIf {
+        it.isDirectory && !Files.isSymbolicLink(it.toPath())
+    }?.listFiles().orEmpty().mapNotNull { dir ->
         val id = dir.name.removePrefix("web-").removeSuffix(".partial")
-        if (dir.name != "web-$id.partial" || !VideoLibrary.validId(id) || contains(id)) return@mapNotNull null
-        runCatching {
-            require(!Files.isSymbolicLink(dir.toPath()) && dir.isDirectory)
-            val title = WebPaths.resolve(dir, WebPaths.TITLE_FILE)
-            DownloadTask(id, title.takeIf { it.isFile }?.readText().orEmpty().ifBlank { "工坊 $id" },
-                type = DownloadType.WEB)
-        }.getOrNull()
+        if (dir.name != "web-$id.partial" || !VideoLibrary.validId(id) ||
+            !dir.isDirectory || Files.isSymbolicLink(dir.toPath())) return@mapNotNull null
+        val validStage = runCatching {
+            val projectFile = WebPaths.resolve(dir, "project.json")
+            require(projectFile.isFile && projectFile.length() > 0L)
+            val project = JSONObject(projectFile.readText().removePrefix("\uFEFF"))
+            require(project.optString("type").equals("web", true))
+            validateEntry(dir, project)
+            WebPaths.files(dir)
+            true
+        }.getOrDefault(false)
+        if (!validStage || contains(id)) {
+            removePartialDirectory(dir)
+            return@mapNotNull null
+        }
+        val title = runCatching { WebPaths.resolve(dir, WebPaths.TITLE_FILE) }
+            .getOrNull()?.takeIf { it.isFile }?.readText().orEmpty().ifBlank { "工坊 $id" }
+        DownloadTask(id, title, type = DownloadType.WEB)
     }
 
     fun discard(id: String) {
@@ -174,6 +194,31 @@ internal class WebLibrary private constructor(
         if (!contains(id)) installLocal(id, title, saving, write)
         localReady()
         ensureCustomMirror(id)
+    }
+
+    internal suspend fun restoreMirror(id: String, title: String, write: suspend (File) -> Unit) {
+        if (!VideoLibrary.validId(id)) throw UserFailure("工坊 ID 无效")
+        if (contains(id)) return
+        val base = external ?: throw UserFailure("外部存储不可用，请检查手机存储")
+        val stage = WebPaths.resolve(base, "web-$id.partial")
+        if (stage.exists() || Files.isSymbolicLink(stage.toPath())) {
+            throw UserFailure("网页暂存目录已存在，请先清理未完成的下载")
+        }
+        var installed = false
+        try {
+            installLocal(id, title, {}, write)
+            installed = true
+            if (!contains(id)) throw UserFailure("网页镜像缺少有效入口")
+        } catch (error: Exception) {
+            val partial = (if (installed) root?.resolve(id) else stage)
+            partial?.takeIf { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }?.let {
+                runCatching {
+                    WebPaths.files(it)
+                    it.deleteRecursively()
+                }
+            }
+            throw error
+        }
     }
 
     private suspend fun installLocal(id: String, title: String, saving: suspend () -> Unit, write: suspend (File) -> Unit) {
@@ -210,6 +255,7 @@ internal class WebLibrary private constructor(
         downloadFolder?.deleteWeb(id, mirrorTitle(id))
         if (!dir.deleteRecursively()) throw UserFailure("删除网页失败，请稍后重试")
         clearSelection(id)
+        runCatching(clearWebCache)
         if (!hasOtherWork(id)) cover(id)?.delete()
     }
 

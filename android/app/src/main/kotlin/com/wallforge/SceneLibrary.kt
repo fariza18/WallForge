@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import org.json.JSONObject
 
 internal class SceneLibrary private constructor(
     private val externalFiles: File?,
@@ -123,13 +124,21 @@ internal class SceneLibrary private constructor(
     }
 
     fun unfinished(): List<DownloadTask> {
-        val root = externalFiles?.takeIf { it.isDirectory } ?: return emptyList()
+        val root = externalFiles?.takeIf { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            ?: return emptyList()
         return root.listFiles().orEmpty().mapNotNull { folder ->
             val id = folder.name.removePrefix("scene-").removeSuffix(".partial")
             if (folder.name != "scene-$id.partial" || !VideoLibrary.validId(id) ||
-                !folder.isDirectory || Files.isSymbolicLink(folder.toPath()) || contains(id)) return@mapNotNull null
+                !folder.isDirectory || Files.isSymbolicLink(folder.toPath())) return@mapNotNull null
             val project = folder.resolve("project.json")
-            if (!project.isFile || Files.isSymbolicLink(project.toPath())) return@mapNotNull null
+            val validProject = runCatching {
+                project.isFile && project.length() > 0L && !Files.isSymbolicLink(project.toPath()) &&
+                    JSONObject(project.readText().removePrefix("\uFEFF")).optString("type").equals("scene", true)
+            }.getOrDefault(false)
+            if (!validProject || contains(id)) {
+                removePartialDirectory(folder)
+                return@mapNotNull null
+            }
             val title = folder.resolve("title.txt").takeIf { it.isFile && !Files.isSymbolicLink(it.toPath()) }
                 ?.readText().orEmpty().ifBlank { "工坊 $id" }
             DownloadTask(id, title, type = DownloadType.SCENE)

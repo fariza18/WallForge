@@ -15,12 +15,14 @@ internal class SteamProfileCache(private val storage: SteamProfileStorage) {
             "nickname" to preferences.getString("nickname", "").orEmpty(),
             "avatar" to preferences.getString("avatar", "").orEmpty(),
             "steamId" to preferences.getString("steamId", "").orEmpty(),
+            "ownership" to preferences.getString("ownership", "").orEmpty(),
         ).filterValues { it.isNotBlank() }
         override fun write(values: Map<String, String>) {
             preferences.edit()
                 .putString("nickname", values["nickname"].orEmpty())
                 .putString("avatar", values["avatar"].orEmpty())
                 .putString("steamId", values["steamId"].orEmpty())
+                .putString("ownership", values["ownership"].orEmpty())
                 .apply()
         }
         override fun clear() { preferences.edit().clear().apply() }
@@ -34,6 +36,15 @@ internal class SteamProfileCache(private val storage: SteamProfileStorage) {
         return emptyMap()
     }
 
+    @Synchronized fun bindToAccount(steamId: String): Map<String, String> {
+        val cached = load()
+        if (cached["steamId"] != null && cached["steamId"] != steamId) {
+            clear()
+            return emptyMap()
+        }
+        return cached
+    }
+
     @Synchronized fun save(profile: Map<String, String>): Map<String, String> {
         val merged = load().toMutableMap()
         val steamId = profile["steamId"]?.takeIf(String::isNotBlank)
@@ -43,7 +54,12 @@ internal class SteamProfileCache(private val storage: SteamProfileStorage) {
         displayFields.forEach { field ->
             profile[field]?.takeIf(String::isNotBlank)?.let { merged[field] = it }
         }
-        if (steamId != null) merged["steamId"] = steamId
+        if (steamId != null) {
+            merged["steamId"] = steamId
+            profile["ownership"]?.takeIf { it == "owned" || it == "notOwned" }?.let {
+                merged["ownership"] = it
+            }
+        }
         storage.write(merged)
         return merged
     }
@@ -52,6 +68,6 @@ internal class SteamProfileCache(private val storage: SteamProfileStorage) {
 
     private companion object {
         val displayFields = setOf("nickname", "avatar")
-        val profileFields = displayFields + "steamId"
+        val profileFields = displayFields + setOf("steamId", "ownership")
     }
 }

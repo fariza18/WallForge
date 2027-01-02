@@ -115,8 +115,28 @@ internal class TransferTrace(private val output: (String) -> Unit) {
                 ?.filter { it in setOf("HIT", "MISS", "PASS", "STALE") }.orEmpty()
             val edge = response.header("X-Served-By")?.split(',')?.take(4)?.map { it.trim() }
                 ?.filter { edgeName.matches(it) }?.joinToString { EndpointNames.host(it) }.orEmpty()
+            val extra = buildString {
+                safeHeader(response.header("Server"))?.let { append(" Server=$it") }
+                safeHeader(response.header("X-Redirect-Route"))?.let { append(" 路由=$it") }
+                safeHeader(response.header("X-Block-Reason"))?.let { append(" 拒绝原因=$it") }
+                safeHeader(response.header("Via"))?.let { append(" Via=$it") }
+                response.header("Location")?.let { rawLocation ->
+                    val resolved = call.request().url.resolve(rawLocation)
+                    if (resolved == null) {
+                        append(" Location=无效")
+                    } else {
+                        val keys = resolved.queryParameterNames
+                            .filter { queryKeyToken.matches(it) }
+                            .sorted()
+                            .joinToString(",")
+                            .ifEmpty { "无" }
+                        append(" Location=${resolved.scheme}://${EndpointNames.host(resolved.host)}:${resolved.port}")
+                        append(" 参数键=[$keys]")
+                    }
+                }
+            }
             event("$connection HTTP ${response.code} 等头=${elapsedMs(sent)}ms 长度=${response.header("Content-Length")?.toLongOrNull() ?: -1} " +
-                "缓存=${hit.joinToString(",").ifEmpty { "未知" }} Age=${age ?: -1} 边缘=${edge.ifEmpty { "未知" }}")
+                "缓存=${hit.joinToString(",").ifEmpty { "未知" }} Age=${age ?: -1} 边缘=${edge.ifEmpty { "未知" }}$extra")
         }
         override fun responseBodyStart(call: Call) {
             body = System.nanoTime()
@@ -146,6 +166,16 @@ internal class TransferTrace(private val output: (String) -> Unit) {
 
     companion object {
         private val edgeName = Regex("cache-[a-zA-Z0-9-]{1,64}")
-        fun failure(error: Throwable) = "${Fault.of(error).label} ${error.javaClass.simpleName}"
+        private val headerToken = Regex("[a-zA-Z0-9._/: ,-]{1,64}")
+        private val queryKeyToken = Regex("[a-zA-Z0-9_-]{1,24}")
+        private fun safeHeader(value: String?) = value?.trim()?.take(64)?.takeIf { it.isNotEmpty() && headerToken.matches(it) }
+        fun failure(error: Throwable): String {
+            val base = "${Fault.of(error).label} ${error.javaClass.simpleName}"
+            if (!BuildConfig.PRIVATE_DIAGNOSTICS) return base
+            val msg = error.message?.takeIf(String::isNotBlank)?.let {
+                PrivacyLog.scrubSecretText(it).replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(160)
+            }
+            return if (msg.isNullOrBlank()) base else "$base ($msg)"
+        }
     }
 }

@@ -36,29 +36,9 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
                 archive.extract(entry, target)
                 extracted[entry.name] = target
             }
-            val sourceProject = projectFile.takeIf { it.isFile }
-                ?: extracted["project.json"] ?: throw UserFailure("场景包缺少作品描述")
-            val project = readJson(sourceProject)
-            if (!project.optString("type").equals("scene", true)) {
-                throw UserFailure("作品不属于场景类型")
-            }
-            val referencedScene = try {
-                PkgArchive.validatePath(project.optString("file").ifBlank { "scene.json" })
-            } catch (_: IllegalArgumentException) {
-                throw UserFailure("场景描述中的文件路径无效")
-            }
-            val sceneSource = extracted[referencedScene]
-                ?: extracted.entries.firstOrNull { it.key.equals("scene.json", true) }?.value
-                ?: throw UserFailure("场景包缺少 scene.json")
-            val scene = readJson(sceneSource)
-            scene.optJSONObject("general")?.put("texturereduction", reduction)
-                ?: scene.put("general", JSONObject().put("texturereduction", reduction))
-            val normalizedScene = File(work, "scene.json").apply { writeText(scene.toString(), Charsets.UTF_8) }
-            val previewName = project.scenePreviewName()
+            val (normalizedProject, normalizedScene, referencedScene, previewName) =
+                normalizeMetadata(projectFile, extracted, id, work)
             val projectPreview = extracted.entries.firstOrNull { it.key.equals(previewName, true) }
-            val normalizedProject = normalizeProject(project, id).let {
-                File(work, "project.json").apply { writeText(it.toString(), Charsets.UTF_8) }
-            }
             val declaredPreview = when {
                 projectPreview == null -> null
                 projectPreview.key.isGif() -> projectPreview.value
@@ -96,7 +76,7 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
                     name.equals("scene.json", true) || name.lowercase() in previewAssets) continue
                 val extension = name.substringAfterLast('.', "").lowercase()
                 val transformed = when (extension) {
-                    "tex" -> transformTexture(file, work)
+                    "tex" -> transformTexture(name, file, work)
                     "frag", "vert", "h" -> transformShader(file, work)
                     else -> file
                 }
@@ -107,6 +87,45 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    private data class NormalizedMetadata(
+        val projectFile: File,
+        val sceneFile: File,
+        val referencedScene: String,
+        val previewName: String,
+    )
+
+    // Keep parsed JSON DOMs scoped here so large scene.json trees can be reclaimed before texture conversion.
+    private fun normalizeMetadata(
+        projectFile: File,
+        extracted: Map<String, File>,
+        id: String,
+        work: File,
+    ): NormalizedMetadata {
+        val sourceProject = projectFile.takeIf { it.isFile }
+            ?: extracted["project.json"] ?: throw UserFailure("场景包缺少作品描述")
+        val project = readJson(sourceProject)
+        if (!project.optString("type").equals("scene", true)) {
+            throw UserFailure("作品不属于场景类型")
+        }
+        val referencedScene = try {
+            PkgArchive.validatePath(project.optString("file").ifBlank { "scene.json" })
+        } catch (_: IllegalArgumentException) {
+            throw UserFailure("场景描述中的文件路径无效")
+        }
+        val sceneSource = extracted[referencedScene]
+            ?: extracted.entries.firstOrNull { it.key.equals("scene.json", true) }?.value
+            ?: throw UserFailure("场景包缺少 scene.json")
+        val scene = readJson(sceneSource)
+        scene.optJSONObject("general")?.put("texturereduction", reduction)
+            ?: scene.put("general", JSONObject().put("texturereduction", reduction))
+        val normalizedScene = File(work, "scene.json").apply { writeText(scene.toString(), Charsets.UTF_8) }
+        val previewName = project.scenePreviewName()
+        val normalizedProject = normalizeProject(project, id).let {
+            File(work, "project.json").apply { writeText(it.toString(), Charsets.UTF_8) }
+        }
+        return NormalizedMetadata(normalizedProject, normalizedScene, referencedScene, previewName)
     }
 
     private fun normalizeProject(project: JSONObject, id: String) = project.apply {
@@ -126,18 +145,53 @@ internal class SceneMpkgConverter(private val reduction: Int = 2) {
         }
     }
 
-    private fun transformTexture(source: File, work: File): File {
+    private fun transformTexture(name: String, source: File, work: File): File {
         val output = File.createTempFile("tex-", ".converted", work)
         try {
             if (SceneVideoTexture.convertIfVideo(source, output)) return output
             TexConverter.convert(source, output, reduction)
         } catch (error: UserFailure) {
             throw error
-        } catch (_: OutOfMemoryError) {
-            AppLog.write(Diagnostic(Event.SCENE_TEXTURE_REJECTED, Fault.OTHER))
+        } catch (error: UnsupportedTextureException) {
+            AppLog.write(
+                Diagnostic(
+                    Event.SCENE_TEXTURE_REJECTED,
+                    Fault.UNSUPPORTED,
+                    textureReason = error.reason,
+                    textureFormat = error.format,
+                    textureImageFormat = error.imageFormat,
+                ),
+            )
+            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                PrivacyLog.debug(
+                    "场景贴图拒绝",
+                    "file=$name reason=${error.reason.name} format=${error.format} imageFormat=${error.imageFormat} " +
+                        "msg=${error.message.orEmpty()}",
+                    failed = true,
+                )
+            }
+            throw UserFailure("场景包含暂不支持或损坏的贴图，未能转换")
+        } catch (error: OutOfMemoryError) {
+            AppLog.write(
+                Diagnostic(
+                    Event.SCENE_TEXTURE_REJECTED,
+                    Fault.OTHER,
+                    textureReason = TextureRejection.MEMORY,
+                ),
+            )
+            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                PrivacyLog.debug("场景贴图拒绝", "file=$name reason=MEMORY err=${error.message.orEmpty()}", failed = true)
+            }
             throw UserFailure("设备内存不足，场景贴图无法转换")
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             AppLog.write(Diagnostic(Event.SCENE_TEXTURE_REJECTED, Fault.UNSUPPORTED))
+            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                PrivacyLog.debug(
+                    "场景贴图拒绝",
+                    "file=$name err=${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    failed = true,
+                )
+            }
             throw UserFailure("场景包含暂不支持或损坏的贴图，未能转换")
         }
         return output

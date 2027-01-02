@@ -14,23 +14,27 @@ class BrowseLayoutSettings {
     this.portraitColumns = 3,
     this.landscapeColumns = 4,
     this.browseMode = BrowseMode.infinite,
+    this.subscriptionsGrid = false,
   });
 
   final OrientationPreference orientation;
   final int portraitColumns;
   final int landscapeColumns;
   final BrowseMode browseMode;
+  final bool subscriptionsGrid;
 
   BrowseLayoutSettings copyWith({
     OrientationPreference? orientation,
     int? portraitColumns,
     int? landscapeColumns,
     BrowseMode? browseMode,
+    bool? subscriptionsGrid,
   }) => BrowseLayoutSettings(
     orientation: orientation ?? this.orientation,
     portraitColumns: portraitColumns ?? this.portraitColumns,
     landscapeColumns: landscapeColumns ?? this.landscapeColumns,
     browseMode: browseMode ?? this.browseMode,
+    subscriptionsGrid: subscriptionsGrid ?? this.subscriptionsGrid,
   );
 
   Map<String, Object> toMap() => {
@@ -38,6 +42,7 @@ class BrowseLayoutSettings {
     'portraitColumns': portraitColumns,
     'landscapeColumns': landscapeColumns,
     'browseMode': browseMode.name,
+    'subscriptionsGrid': subscriptionsGrid,
   };
 
   factory BrowseLayoutSettings.fromMap(Map map) => BrowseLayoutSettings(
@@ -55,6 +60,7 @@ class BrowseLayoutSettings {
       (value) => value.name == map['browseMode'],
       orElse: () => BrowseMode.infinite,
     ),
+    subscriptionsGrid: map['subscriptionsGrid'] == true,
   );
 }
 
@@ -71,12 +77,12 @@ class WorkshopGrid extends SliverGridDelegateWithFixedCrossAxisCount {
       );
 
   final int count;
-  final void Function(int first, int last, int ahead) onWindow;
+  final void Function(int first, int last, int ahead)? onWindow;
 
   @override
   SliverGridLayout getLayout(SliverConstraints constraints) {
     final layout = super.getLayout(constraints);
-    if (count > 0 && constraints.remainingPaintExtent > 0) {
+    if (onWindow != null && count > 0 && constraints.remainingPaintExtent > 0) {
       final first = layout.getMinChildIndexForScrollOffset(
         constraints.scrollOffset,
       );
@@ -88,7 +94,7 @@ class WorkshopGrid extends SliverGridDelegateWithFixedCrossAxisCount {
             2 * constraints.viewportMainAxisExtent,
           ) +
           1;
-      onWindow(first, last, ahead);
+      onWindow!(first, last, ahead);
     }
     return layout;
   }
@@ -141,5 +147,9 @@ Future<void> applyOrientation(OrientationPreference orientation) =>
 
 Future<void> saveBrowseLayoutSettings(BrowseLayoutSettings settings) async {
   await channel.invokeMethod<void>('layoutSet', settings.toMap());
+  if (settings.orientation == browseLayoutSettings.value.orientation) {
+    browseLayoutSettings.value = settings;
+    return;
+  }
   await applyBrowseLayoutSettings(settings);
 }

@@ -22,6 +22,15 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal const val WEB_PREVIEW_CONTROL_BAR_HORIZONTAL_PADDING_DP = 4
+internal const val WEB_PREVIEW_BACK_BUTTON_WIDTH_DP = 78
+internal const val WEB_PREVIEW_ROTATE_BUTTON_WIDTH_DP = 72
+internal const val WEB_PREVIEW_APPLY_BUTTON_WIDTH_DP = 112
+
+internal fun webWallpaperPreviewControlBarWidthDp() =
+    WEB_PREVIEW_BACK_BUTTON_WIDTH_DP + WEB_PREVIEW_ROTATE_BUTTON_WIDTH_DP +
+        WEB_PREVIEW_APPLY_BUTTON_WIDTH_DP + WEB_PREVIEW_CONTROL_BAR_HORIZONTAL_PADDING_DP * 2
+
 internal class WebWallpaperPreviewControls(
     private val activity: Activity,
     private val root: FrameLayout,
@@ -31,24 +40,23 @@ internal class WebWallpaperPreviewControls(
     apply: () -> Unit,
 ) {
     private val group = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-    var interactive = false
-        private set
-    private val adjustButton = button("调整") { selectMode(false) }
-    private val interactButton = button("互动") { selectMode(true) }
-    private val modes = row().apply {
+    private val bar = row().apply {
         isClickable = true
-        setPadding(dp(4), dp(4), dp(4), dp(4))
-        background = capsule(28, 0xa614161b.toInt())
-        if (current().tapEnabled) {
-            addButton(adjustButton, 106, 44)
-            addButton(interactButton, 68, 44)
-        } else {
-            adjustButton.isClickable = false
-            adjustButton.isFocusable = false
-            addButton(adjustButton, 72, 32)
-        }
+        minimumWidth = dp(webWallpaperPreviewControlBarWidthDp())
+        setPadding(dp(WEB_PREVIEW_CONTROL_BAR_HORIZONTAL_PADDING_DP), dp(3),
+            dp(WEB_PREVIEW_CONTROL_BAR_HORIZONTAL_PADDING_DP), dp(3))
+        background = capsule(30, 0x7814161b)
+    }
+    private val zoomLabel = TextView(activity).apply {
+        textSize = 11f
+        gravity = Gravity.CENTER
+        setPadding(dp(9), 0, dp(9), 0)
+        setTextColor(Color.WHITE)
+        background = capsule(14, 0x7814161b)
     }
     private val joystick = RotationJoystickView(activity).apply { visibility = View.GONE }
+    private var controlsVisible = true
+    private var adjusting = false
     private var rotationButton: Button? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var rotationGesture = false
@@ -62,36 +70,40 @@ internal class WebWallpaperPreviewControls(
     private var insetBottom = 0
 
     init {
-        val bar = row().apply {
-            isClickable = true
-            setPadding(dp(4), dp(3), dp(4), dp(3))
-            background = capsule(30, 0x7814161b)
-        }
-        bar.addButton(button("‹ 返回", close), 78, 48)
+        bar.addButton(button("‹ 返回", close), WEB_PREVIEW_BACK_BUTTON_WIDTH_DP, 48)
         bar.addButton(button("旋转") {
             changed(current().copy(rotation = (current().rotation + 90) % 360))
-        }.also(::watchRotation), 72, 48)
+        }.also(::watchRotation), WEB_PREVIEW_ROTATE_BUTTON_WIDTH_DP, 48)
         val applyButton = button("应用壁纸", apply).apply {
             setTextColor(0xff18200d.toInt())
             setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             setTypeface(typeface, Typeface.BOLD)
             background = capsule(24, 0xffc6ff66.toInt())
         }
-        bar.addButton(applyButton, 112, 48)
-        group.addView(bar)
+        bar.addButton(applyButton, WEB_PREVIEW_APPLY_BUTTON_WIDTH_DP, 48)
+        group.addView(zoomLabel, LinearLayout.LayoutParams(-2, dp(24)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(6)
+        })
+        group.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
         root.addView(group, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             setMargins(dp(8), 0, dp(8), dp(8))
         })
-        root.addView(modes, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         val joystickSize = dp(144)
         root.addView(joystick, FrameLayout.LayoutParams(joystickSize, joystickSize))
         root.setOnApplyWindowInsetsListener { _, insets ->
             val sides = if (Build.VERSION.SDK_INT >= 30) {
-                insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or
-                    android.view.WindowInsets.Type.displayCutout()).let { intArrayOf(it.left, it.right, it.top, it.bottom) }
+                val cutout = insets.getInsets(android.view.WindowInsets.Type.displayCutout())
+                val navigation = insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars())
+                webWallpaperPreviewOverlayInsets(
+                    WebWallpaperPreviewInsets(cutout.left, cutout.top, cutout.right, cutout.bottom),
+                    WebWallpaperPreviewInsets(navigation.left, 0, navigation.right, navigation.bottom),
+                ).let { intArrayOf(it.left, it.right, it.top, it.bottom) }
             } else {
                 @Suppress("DEPRECATION")
-                intArrayOf(insets.stableInsetLeft, insets.stableInsetRight, insets.stableInsetTop, insets.stableInsetBottom)
+                intArrayOf(insets.stableInsetLeft, insets.stableInsetRight, 0, insets.stableInsetBottom)
             }
             insetLeft = sides[0]
             insetRight = sides[1]
@@ -102,42 +114,33 @@ internal class WebWallpaperPreviewControls(
             position.rightMargin = dp(8) + sides[1]
             position.bottomMargin = dp(8) + sides[3]
             group.layoutParams = position
-            (modes.layoutParams as FrameLayout.LayoutParams).also {
-                it.topMargin = dp(12) + sides[2]
-                modes.layoutParams = it
-            }
             insets
         }
         root.requestApplyInsets()
-        selectMode(false)
+        refresh()
     }
 
     fun refresh() {
         val config = current()
-        val zoom = String.format(java.util.Locale.ROOT, "%.2f×", config.zoom)
-        adjustButton.text = if (config.tapEnabled) "调整 $zoom" else zoom
+        zoomLabel.text = String.format(java.util.Locale.ROOT, "%.2f×", config.zoom)
+        updateVisibility()
     }
 
-    fun selectMode(interact: Boolean) {
-        cancelGesture()
-        interactive = interact && current().tapEnabled
-        group.visibility = if (interactive) View.GONE else View.VISIBLE
-        fun select(button: Button, selected: Boolean) {
-            button.isSelected = selected
-            button.setTextColor(if (selected) 0xff18200d.toInt() else Color.WHITE)
-            button.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            button.background = if (selected) capsule(24, 0xffc6ff66.toInt()) else null
-        }
-        select(adjustButton, current().tapEnabled && !interactive)
-        select(interactButton, interactive)
-        refresh()
+    fun setAdjusting(active: Boolean) {
+        adjusting = active
+        updateVisibility()
     }
 
     fun tapCanvas() {
-        if (interactive) return
-        group.visibility = if (group.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        modes.visibility = group.visibility
-        if (group.visibility != View.VISIBLE) cancelGesture()
+        controlsVisible = !controlsVisible
+        if (!controlsVisible) cancelGesture()
+        updateVisibility()
+    }
+
+    private fun updateVisibility() {
+        group.visibility = if (controlsVisible || adjusting) View.VISIBLE else View.GONE
+        bar.visibility = if (controlsVisible) View.VISIBLE else View.GONE
+        zoomLabel.visibility = if (controlsVisible || adjusting) View.VISIBLE else View.GONE
     }
 
     fun cancelGesture() {
@@ -291,7 +294,7 @@ internal class WebWallpaperPreviewControls(
 
     private fun LinearLayout.addButton(button: Button, width: Int, height: Int) {
         button.minWidth = dp(width)
-        addView(button, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(height), width.toFloat()))
+        addView(button, LinearLayout.LayoutParams(dp(width), dp(height)))
     }
 
     private fun button(label: String, click: () -> Unit) = Button(activity).apply {
@@ -323,6 +326,18 @@ internal class WebWallpaperPreviewControls(
     }
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
 }
+
+internal data class WebWallpaperPreviewInsets(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+internal fun webWallpaperPreviewOverlayInsets(
+    cutout: WebWallpaperPreviewInsets,
+    navigation: WebWallpaperPreviewInsets,
+) = WebWallpaperPreviewInsets(
+    maxOf(cutout.left, navigation.left),
+    cutout.top,
+    maxOf(cutout.right, navigation.right),
+    maxOf(cutout.bottom, navigation.bottom),
+)
 
 private class RotationJoystickView(context: Context) : View(context) {
     private val density = context.resources.displayMetrics.density

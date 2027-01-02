@@ -104,11 +104,13 @@ internal class ContentFetch(
         }
     }
 
-    suspend fun preAuthorizeLocal(nodes: ContentNodes, stage: ContentStage) = coroutineScope {
+    suspend fun preAuthorizeLocal(nodes: ContentNodes, stage: ContentStage): Int = coroutineScope {
+        val authorized = java.util.concurrent.atomic.AtomicInteger()
         nodes.localServers().map { server ->
             launch {
                 try {
                     grant(requireNotNull(server.host) to true, stage, labels.forServer(server))
+                    authorized.incrementAndGet()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -116,6 +118,7 @@ internal class ContentFetch(
                 }
             }
         }.joinAll()
+        authorized.get()
     }
 
     suspend fun <T : Any> fetch(
@@ -177,7 +180,8 @@ internal class ContentFetch(
         var linkLost: SteamLinkLost? = null
         while (true) {
             currentCoroutineContext().ensureActive()
-            val server = nodes.acquire(tried, bytes > 0) ?: break
+            val lease = nodes.acquireLease(tried, bytes > 0) ?: break
+            val server = lease.server
             var start = nanoTime()
             var failed: Boolean? = null
             var retire = false
@@ -250,7 +254,7 @@ internal class ContentFetch(
                 throw e
             } finally {
                 tried.add(server)
-                nodes.release(server, bytes, nanoTime() - start, failed, retire, edgeRefused)
+                nodes.release(lease, bytes, nanoTime() - start, failed, retire, edgeRefused)
             }
         }
         linkLost?.let { throw it }

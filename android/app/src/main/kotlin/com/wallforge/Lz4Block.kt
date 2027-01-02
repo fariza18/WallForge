@@ -1,6 +1,7 @@
 package com.wallforge
 
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 
 internal object Lz4Block {
     fun decompress(input: ByteArray, expectedSize: Int): ByteArray {
@@ -52,25 +53,43 @@ internal object Lz4Block {
     }
 
     fun compress(input: ByteArray): ByteArray {
-        val output = ByteArrayOutputStream(input.size)
+        val output = ByteArrayOutputStream(minOf(input.size, 64 shl 10))
+        compress(input, output)
+        return output.toByteArray()
+    }
+
+    // Stream directly to disk or a bounded sink to avoid holding two full-size copies in heap.
+    fun compress(input: ByteArray, output: OutputStream): Int {
         val table = IntArray(1 shl 16) { -1 }
         var anchor = 0
         var cursor = 0
+        var written = 0
+
+        fun writeByte(value: Int) {
+            output.write(value)
+            written++
+        }
+
+        fun writeBytes(offset: Int, length: Int) {
+            if (length <= 0) return
+            output.write(input, offset, length)
+            written += length
+        }
 
         fun writeLength(length: Int) {
             var remaining = length
             while (remaining >= 255) {
-                output.write(255)
+                writeByte(255)
                 remaining -= 255
             }
-            output.write(remaining)
+            writeByte(remaining)
         }
 
         fun writeLastLiterals(start: Int) {
             val length = input.size - start
-            output.write(minOf(length, 15) shl 4)
+            writeByte(minOf(length, 15) shl 4)
             if (length >= 15) writeLength(length - 15)
-            output.write(input, start, length)
+            writeBytes(start, length)
         }
 
         while (cursor <= input.size - 12) {
@@ -94,18 +113,18 @@ internal object Lz4Block {
             }
             val literalLength = cursor - anchor
             val matchCode = matchLength - 4
-            output.write((minOf(literalLength, 15) shl 4) or minOf(matchCode, 15))
+            writeByte((minOf(literalLength, 15) shl 4) or minOf(matchCode, 15))
             if (literalLength >= 15) writeLength(literalLength - 15)
-            output.write(input, anchor, literalLength)
+            writeBytes(anchor, literalLength)
             val distance = cursor - matchAt
-            output.write(distance and 255)
-            output.write(distance ushr 8)
+            writeByte(distance and 255)
+            writeByte(distance ushr 8)
             if (matchCode >= 15) writeLength(matchCode - 15)
             cursor += matchLength
             anchor = cursor
         }
         writeLastLiterals(anchor)
-        return output.toByteArray()
+        return written
     }
 
     private fun readInt(input: ByteArray, offset: Int): Int =

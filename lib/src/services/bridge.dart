@@ -15,6 +15,12 @@ final wallpaperRevision = ValueNotifier<int>(0);
 Future<List<Map>> library() async =>
     (await channel.invokeListMethod<Map>('library'))!;
 
+Future<void> requestNotificationPermission() =>
+    channel.invokeMethod<void>('requestNotificationPermission');
+
+Future<String?> getApplicationVersion() =>
+    channel.invokeMethod<String>('appVersion');
+
 bool _mediaKitInitialized = false;
 
 void ensureMediaKitInitialized() {
@@ -23,18 +29,33 @@ void ensureMediaKitInitialized() {
   _mediaKitInitialized = true;
 }
 
-String? ownershipBlock(Map state) {
+String? ownershipBlock(Map state, {bool allowOfflineCachedOwnership = false}) {
+  final ownership = (state['profile'] as Map?)?['ownership'];
+  if (ownership == 'notOwned') {
+    return '当前账号未拥有 Wallpaper Engine，禁止下载和订阅';
+  }
+  if (allowOfflineCachedOwnership &&
+      state['remembered'] == true &&
+      state['verifiedOwned'] == true &&
+      state['canAutoReconnectForDownload'] != false) {
+    return null;
+  }
   if (state['auth'] != 'ready') return '请先连接 Steam 并通过正版验证';
   if (state['profileLoading'] == true) return '正在验证正版，暂时无法下载和订阅';
-  return switch ((state['profile'] as Map?)?['ownership']) {
+  return switch (ownership) {
     'owned' => null,
-    'notOwned' => '当前账号未拥有 Wallpaper Engine，禁止下载和订阅',
     _ => '正版验证未通过，禁止下载和订阅，请刷新账号资料',
   };
 }
 
-bool blockUnverified(BuildContext context) {
-  final reason = ownershipBlock(snapshot.value);
+bool blockUnverified(
+  BuildContext context, {
+  bool allowOfflineCachedOwnership = false,
+}) {
+  final reason = ownershipBlock(
+    snapshot.value,
+    allowOfflineCachedOwnership: allowOfflineCachedOwnership,
+  );
   if (reason == null) return false;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
@@ -55,6 +76,46 @@ Future<List<ActiveWallpaper>?> getActiveWallpapers() async {
         path: item['path'] as String?,
       ),
   ];
+}
+
+typedef WallpaperRecoveryItem = ({
+  String type,
+  String id,
+  String title,
+  int screens,
+});
+
+Future<List<WallpaperRecoveryItem>> getWallpaperRecoveries() async {
+  final items = await channel.invokeListMethod<Map>('wallpaperRecoveryGet');
+  return [
+    for (final item in items ?? const <Map>[])
+      (
+        type: item['type'] as String? ?? 'video',
+        id: item['id'] as String? ?? '',
+        title: item['title'] as String? ?? '',
+        screens: item['screens'] as int? ?? 0,
+      ),
+  ];
+}
+
+Future<String?> getIgnoredWallpaperRecoverySignature() =>
+    channel.invokeMethod<String>('wallpaperRecoveryIgnoreGet');
+
+Future<void> ignoreWallpaperRecovery(String signature) => channel
+    .invokeMethod<void>('wallpaperRecoveryIgnoreSet', {'signature': signature});
+
+Future<void> clearWallpaperRecoveryIgnore() =>
+    channel.invokeMethod<void>('wallpaperRecoveryIgnoreClear');
+
+Future<bool> openWallpaperRecovery(int screens) async {
+  final opened =
+      await channel.invokeMethod<bool>('wallpaperRecoveryOpen', {
+        'screens': screens,
+      }) ??
+      false;
+  if (opened) await clearWallpaperRecoveryIgnore();
+  wallpaperRevision.value++;
+  return opened;
 }
 
 enum VideoWallpaperScaling {
@@ -128,7 +189,8 @@ Future<bool> setVideoWallpaper({
   int rotation = 0,
 }) async {
   try {
-    return await channel.invokeMethod<bool>('wallpaperVideoSet', {
+    final applied =
+        await channel.invokeMethod<bool>('wallpaperVideoSet', {
           'id': id,
           'path': path,
           'scaling': scaling.wireName,
@@ -139,6 +201,8 @@ Future<bool> setVideoWallpaper({
           'rotation': _rotation(rotation),
         }) ??
         false;
+    if (applied) await clearWallpaperRecoveryIgnore();
+    return applied;
   } finally {
     // 系统选择器返回前台时可能还在等待确认或回滚。
     wallpaperRevision.value++;
@@ -215,32 +279,57 @@ Future<void> account(BuildContext context) => showModalBottomSheet<void>(
   builder: (_) => const AccountPanel(),
 );
 
-class SteamAvatar extends StatelessWidget {
+class SteamAvatar extends StatefulWidget {
   const SteamAvatar(this.state, {super.key, this.size = 30});
   final Map state;
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    final ready = state['auth'] == 'ready';
+  State<SteamAvatar> createState() => _SteamAvatarState();
+}
+
+class _SteamAvatarState extends State<SteamAvatar> {
+  (String, Object?)? _reportedError;
+
+  (String, Object?)? _loadKey(Map state) {
     final url = state['profile']?['avatar'] as String?;
+    if (url == null || url.isEmpty) return null;
+    return (url, state['profileLoading']);
+  }
+
+  @override
+  void didUpdateWidget(SteamAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_loadKey(oldWidget.state) != _loadKey(widget.state)) {
+      _reportedError = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = widget.state['auth'] == 'ready';
+    final url = widget.state['profile']?['avatar'] as String?;
     final fallback = Icon(
       Icons.account_circle_outlined,
-      size: size,
+      size: widget.size,
       color: ready ? Theme.of(context).colorScheme.primary : null,
     );
     if (url == null || url.isEmpty) return fallback;
+    final key = (url, widget.state['profileLoading']);
     return ClipOval(
       child: CachedNetworkImage(
-        key: ValueKey((url, state['profileLoading'])),
+        key: ValueKey(key),
         imageUrl: url,
         cacheManager: workshopImageCache,
-        width: size,
-        height: size,
+        width: widget.size,
+        height: widget.size,
         fit: BoxFit.cover,
         placeholder: (_, _) => fallback,
         errorWidget: (_, _, error) {
-          logEvent(LogEvent.avatar, error: error);
+          if (_reportedError != key) {
+            _reportedError = key;
+            logEvent(LogEvent.avatar, error: error);
+          }
           return fallback;
         },
         imageBuilder: (_, image) =>

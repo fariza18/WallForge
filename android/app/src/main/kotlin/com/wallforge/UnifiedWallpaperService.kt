@@ -24,12 +24,31 @@ class UnifiedWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = if (Build.VERSION.SDK_INT >= 36) ApplyEngine() else VideoEngine()
 
     @android.annotation.TargetApi(36)
-    private inner class ApplyEngine : VideoEngine() {
+    override fun onCreateEngine(description: android.app.wallpaper.WallpaperDescription): Engine =
+        ApplyEngine(description.id)
+
+    @android.annotation.TargetApi(36)
+    private inner class ApplyEngine(private val descriptionId: String? = null) : VideoEngine() {
         override fun onApplyWallpaper(which: Int): android.app.wallpaper.WallpaperDescription? {
-            if (!isPreview || !targets.request(which)) return null
+            if (!isPreview || which !in 1..BOTH_SCREENS) return null
+            val requestId = targets.request(which) ?: return null
             // Two choices can use the same service but represent different wallpapers.
             return android.app.wallpaper.WallpaperDescription.Builder()
-                .setId(java.util.UUID.randomUUID().toString()).build()
+                .setId(requestId).build()
+        }
+
+        override fun onCreate(surfaceHolder: SurfaceHolder) {
+            if (!isPreview && descriptionId != null) {
+                val pending = targets.pending()?.takeIf {
+                    it.id == descriptionId && it.requested != 0 && it.fresh(System.currentTimeMillis())
+                }
+                if (pending != null) {
+                    val state = this@UnifiedWallpaperService.screenState()
+                    val sharedHomeId = if (pending.requested == HOME_SCREEN && state.lock < 0) state.home else -1
+                    targets.finish(descriptionId, pending.requested, sharedHomeId)
+                }
+            }
+            super.onCreate(surfaceHolder)
         }
     }
 

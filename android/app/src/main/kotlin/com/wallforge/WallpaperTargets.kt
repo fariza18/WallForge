@@ -14,6 +14,7 @@ internal const val BOTH_SCREENS = HOME_SCREEN or LOCK_SCREEN
 internal const val UNKNOWN_WALLPAPER_ID = 0
 internal data class ScreenState(val home: Int, val lock: Int, val active: Int) {
     val idsKnown get() = home != UNKNOWN_WALLPAPER_ID && lock != UNKNOWN_WALLPAPER_ID
+    val sharesActiveWallpaper get() = lock < 0 && (active and LOCK_SCREEN) != 0
 }
 
 internal fun migratedSharedWallpaper(sharedHomeId: Int, lockId: Int) =
@@ -28,6 +29,7 @@ internal fun wallpaperDestination(
     val lockChanged = after.lock != before.lock
     // When splitting a shared wallpaper Android can move the old home ID to lock.
     if (homeChanged && (!lockChanged || after.lock == before.home)) return HOME_SCREEN
+    if (homeChanged && lockChanged && after.active == BOTH_SCREENS) return BOTH_SCREENS
     if (after.lock < 0 && lockChanged) return BOTH_SCREENS
     if (lockChanged && !homeChanged) return LOCK_SCREEN
     val added = after.active and before.active.inv()
@@ -134,36 +136,45 @@ internal class WallpaperTargets(context: Context) {
             .filter { it.id != null }
     }
 
-    fun begin(choice: WallpaperChoice): String = synchronized(lock) {
-        val requestId = java.util.UUID.randomUUID().toString()
-        prefs.edit().putString("preview", choice.encode(preview = true)).putString("requestId", requestId)
-            .remove("requested").apply()
-        requestId
+    fun pending() = prefs.getString("pending", null)?.let { runCatching { WallpaperPending.decode(it) }.getOrNull() }
+    fun completed(id: String) = prefs.getString("completed", null) == id
+
+    fun begin(choice: WallpaperChoice, before: ScreenState): WallpaperPending = synchronized(lock) {
+        val pending = WallpaperPending(java.util.UUID.randomUUID().toString(), before, System.currentTimeMillis())
+        check(prefs.edit().putString("preview", choice.encode(preview = true)).putString("requestId", pending.id)
+            .putString("pending", pending.encode()).remove("completed").remove("requested").commit())
+        pending
     }
 
-    fun request(which: Int): Boolean {
-        if (!prefs.contains("preview")) return false
-        prefs.edit().putInt("requested", which).apply()
-        return true
+    fun updatePending(id: String, change: (WallpaperPending) -> WallpaperPending): WallpaperPending? = synchronized(lock) {
+        val current = pending()?.takeIf { it.id == id } ?: return null
+        val next = change(current)
+        check(prefs.edit().putString("pending", next.encode()).commit())
+        next
     }
-    fun requested() = prefs.getInt("requested", 0)
 
-    fun finish(requestId: String?, which: Int, oldLock: Int = -1, sharedHomeId: Int = -1): Boolean = synchronized(lock) {
+    fun request(which: Int): String? {
+        val request = pending()?.takeIf { it.fresh(System.currentTimeMillis()) } ?: return null
+        return updatePending(request.id) { it.copy(requested = (it.requested or which) and BOTH_SCREENS) }?.id
+    }
+
+    fun finish(requestId: String?, which: Int, sharedHomeId: Int = -1): Boolean = synchronized(lock) {
         if (requestId == null || prefs.getString("requestId", null) != requestId) return false
         val choice = read("preview")
-        val edit = prefs.edit().remove("preview").remove("requested").remove("requestId")
+        val edit = prefs.edit().remove("preview").remove("requested").remove("requestId").remove("pending")
         if (which == 0 || choice == null) {
             edit.apply()
             return false
         }
         // Freeze the previous shared selection before changing the legacy defaults.
+        val before = pending()?.before
         val home = if (which and HOME_SCREEN != 0) choice else selected(HOME_SCREEN)
         val screenLock = when {
             which and LOCK_SCREEN != 0 -> choice
-            oldLock < 0 -> selected(HOME_SCREEN)
-            else -> selected(LOCK_SCREEN, lockId = oldLock)
+            before?.sharesActiveWallpaper == true -> selected(HOME_SCREEN)
+            else -> selected(LOCK_SCREEN, lockId = before?.lock)
         }
-        edit.putString("home", home.encode()).putString("lock", screenLock.encode())
+        edit.putString("home", home.encode()).putString("lock", screenLock.encode()).putString("completed", requestId)
             .putInt("sharedHomeId", sharedHomeId).apply()
         choice.video?.let(video::set)
         choice.web?.let {
@@ -172,6 +183,41 @@ internal class WallpaperTargets(context: Context) {
         }
         mode.set(choice.kind)
         true
+    }
+
+    fun recoverable(): List<WallpaperRecovery> = recoverable(app.screenState())
+
+    private fun recoverable(state: ScreenState): List<WallpaperRecovery> {
+        val home = read("home") ?: legacy().takeIf { !prefs.contains("lock") }
+        return wallpaperRecoveryChoices(state, home, read("lock"), Build.VERSION.SDK_INT, ::exists)
+    }
+
+    fun recovery(which: Int): WallpaperRecovery? {
+        val state = app.screenState()
+        val missing = which and state.active.inv()
+        if (missing == 0) return null
+        return recoverable(state).firstOrNull { (it.screens and missing) == missing }
+            ?: throw UserFailure("已保存的壁纸文件不可用")
+    }
+
+    private fun exists(choice: WallpaperChoice): Boolean = runCatching {
+        val id = choice.id ?: return false
+        val path = choice.video?.path
+        if (choice.web != null) WebLibrary(app).contains(id)
+        else if (path == null) false
+        else app.contentResolver.openAssetFileDescriptor(VideoLibrary(app).wallpaperUri(id, path), "r")
+            ?.use { true } ?: false
+    }.getOrDefault(false)
+
+    fun recoveryTitle(choice: WallpaperChoice): String {
+        val id = requireNotNull(choice.id)
+        val title = runCatching {
+            if (choice.web != null) WebLibrary(app).project(id).optString("title")
+            else VideoLibrary(app).orderedEntries().firstOrNull {
+                it.row["id"] == id && it.row["path"] == choice.video?.path
+            }?.row?.get("title") as? String
+        }.getOrNull().orEmpty()
+        return title.ifBlank { "工坊 $id" }
     }
 
     fun update(transform: (WallpaperChoice) -> WallpaperChoice) = synchronized(lock) {

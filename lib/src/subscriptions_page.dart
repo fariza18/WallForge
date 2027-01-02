@@ -8,7 +8,9 @@ import 'browse_controls.dart';
 import 'browse_header.dart';
 import 'downloads.dart';
 import 'filters.dart';
+import 'layout_settings.dart';
 import 'light_curtain_refresh.dart';
+import 'workshop_tiles.dart';
 import 'models/workshop_item.dart';
 import 'services/bridge.dart';
 import 'services/workshop_repository.dart';
@@ -35,7 +37,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   int? session = snapshot.value['sessionRevision'];
   late Filters filters = _initialFilters();
   String query = '';
-  bool byUpdate = false;
+  bool savingLayout = false;
   bool hasDownloads = downloads(snapshot.value).isNotEmpty;
   bool backToTop = false;
   bool loading = false;
@@ -84,7 +86,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         search.clear();
         query = '';
         filters = _initialFilters();
-        byUpdate = false;
       }
       blocked = reason;
       session = revision;
@@ -134,7 +135,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       error = null;
     });
     try {
-      final result = await widget.repo.subscriptions(next, byUpdate, request);
+      final result = await widget.repo.subscriptions(next, false, request);
       if (request.isCancelled) return;
       next++;
       more = next <= result.pages;
@@ -257,6 +258,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   @override
   Widget build(BuildContext context) {
+    void open(WorkshopItem item) {
+      final subscribedSession = session;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              Details(item, widget.repo, subscribedSession: subscribedSession),
+        ),
+      );
+    }
+
     final controls = BrowseControls(
       search: search,
       showSearch: MediaQuery.orientationOf(context) != Orientation.landscape,
@@ -264,13 +276,43 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       adjust: _adjust,
       filters: widget.workshopFilters,
       changeFilters: (filters) => Navigator.pop(context, filters),
-      sortOptions: const ['最近订阅', '最近更新'],
-      sortIndex: byUpdate ? 1 : 0,
-      changeSort: (index) {
-        if (byUpdate == (index == 1)) return;
-        setState(() => byUpdate = index == 1);
-        _refresh();
-      },
+      sortOptions: const [],
+      sortIndex: 0,
+      changeSort: (_) {},
+      trailing: ValueListenableBuilder<BrowseLayoutSettings>(
+        valueListenable: browseLayoutSettings,
+        builder: (context, layout, _) => IconButton(
+          key: const ValueKey('subscriptions-layout-toggle'),
+          tooltip: layout.subscriptionsGrid ? '切换单列列表' : '切换多列网格',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+          padding: EdgeInsets.zero,
+          icon: Icon(
+            layout.subscriptionsGrid
+                ? Icons.view_agenda_outlined
+                : Icons.grid_view_rounded,
+            size: 20,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          onPressed: () async {
+            if (savingLayout) return;
+            savingLayout = true;
+            try {
+              await saveBrowseLayoutSettings(
+                layout.copyWith(subscriptionsGrid: !layout.subscriptionsGrid),
+              );
+            } on PlatformException catch (error) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(error.message ?? '切换视图失败')),
+                );
+              }
+            } finally {
+              savingLayout = false;
+            }
+          },
+        ),
+      ),
     );
     return Scaffold(
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerLowest,
@@ -302,28 +344,24 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ...browseHeader(
                 context,
                 controls: controls,
+                repo: widget.repo,
                 hasDownloads: hasDownloads,
               ),
-              SliverList.builder(
-                itemCount: visible.length,
-                itemBuilder: (context, i) {
-                  final item = visible[i];
-                  final subscribedSession = session;
-                  return SubscriptionTile(
-                    item,
-                    key: ValueKey(item.id),
-                    open: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => Details(
-                          item,
-                          widget.repo,
-                          subscribedSession: subscribedSession,
-                        ),
+              ValueListenableBuilder(
+                valueListenable: browseLayoutSettings,
+                builder: (_, layout, _) => layout.subscriptionsGrid
+                    ? WorkshopTiles(items: visible, open: open)
+                    : SliverList.builder(
+                        itemCount: visible.length,
+                        itemBuilder: (context, i) {
+                          final item = visible[i];
+                          return SubscriptionTile(
+                            item,
+                            key: ValueKey(item.id),
+                            open: () => open(item),
+                          );
+                        },
                       ),
-                    ),
-                  );
-                },
               ),
               _footer(),
             ],

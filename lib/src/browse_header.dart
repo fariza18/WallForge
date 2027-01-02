@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'browse_controls.dart';
 import 'downloads.dart';
+import 'favorites_page.dart';
+import 'services/app_update.dart';
+import 'services/workshop_repository.dart';
 import 'services/bridge.dart';
 import 'settings_page.dart';
 import 'viewer.dart';
@@ -9,6 +12,7 @@ import 'viewer.dart';
 List<Widget> browseHeader(
   BuildContext context, {
   required BrowseControls controls,
+  required WorkshopRepository repo,
   required bool hasDownloads,
   int selectedCount = 0,
   bool sending = false,
@@ -26,7 +30,7 @@ List<Widget> browseHeader(
   final inline =
       landscape &&
       !hasDownloads &&
-      width >= 700 &&
+      width >= 720 &&
       MediaQuery.textScalerOf(context).scale(16) <= 18;
   return [
     SliverAppBar(
@@ -59,33 +63,43 @@ List<Widget> browseHeader(
                       submit: controls.submit,
                       adjust: controls.adjust,
                       subscriptions: controls.subscriptions,
+                      searchMode: controls.searchMode,
+                      onSearchModeChanged: controls.onSearchModeChanged,
+                      disabledSearchModes: controls.disabledSearchModes,
+                      onDisabledSearchModeTap: controls.onDisabledSearchModeTap,
                       compact: true,
                     ),
                   ),
                 ),
                 if (hasDownloads) Flexible(child: status),
                 if (inline)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 2),
-                    child: SizedBox(width: 326, child: controls),
+                  SizedBox(
+                    width: (width - 430).clamp(336.0, 460.0),
+                    child: controls,
                   ),
               ],
             )
           : Row(
               children: [
-                Icon(
-                  Icons.blur_on_rounded,
-                  size: 27,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
+                if (!hasDownloads || width >= 330)
+                  Icon(
+                    Icons.blur_on_rounded,
+                    size: 27,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
                 const SizedBox(width: 4),
-                if (width >= 330 || !hasDownloads)
-                  const Text(
-                    '轻幕',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 20,
-                      letterSpacing: 1,
+                if (width >= 390 || !hasDownloads)
+                  const Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '轻幕',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 20,
+                          letterSpacing: 1,
+                        ),
+                      ),
                     ),
                   ),
                 if (hasDownloads) ...[
@@ -104,28 +118,34 @@ List<Widget> browseHeader(
               const SizedBox(width: 8),
             ]
           : [
+              const _SettingsActionButton(),
               IconButton(
-                tooltip: '设置',
-                icon: const Icon(Icons.settings_outlined),
+                tooltip: '我的收藏',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 36,
+                  height: 36,
+                ),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.favorite_border_rounded),
                 onPressed: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const SettingsPage()),
+                  MaterialPageRoute(builder: (_) => FavoritesPage(repo)),
                 ),
               ),
               IconButton(
                 tooltip: '本地库',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 36,
+                  height: 36,
+                ),
+                padding: EdgeInsets.zero,
                 icon: const Icon(Icons.video_library_outlined),
                 onPressed: () => showDownloads(context),
               ),
-              ValueListenableBuilder(
-                valueListenable: snapshot,
-                builder: (context, s, _) => IconButton(
-                  tooltip: 'Steam 账号',
-                  onPressed: () => account(context),
-                  icon: SteamAvatar(s),
-                ),
-              ),
-              const SizedBox(width: 8),
+              const _AccountAvatarButton(),
+              const SizedBox(width: 6),
             ],
     ),
     if (!inline && !selecting)
@@ -134,4 +154,98 @@ List<Widget> browseHeader(
         sliver: SliverToBoxAdapter(child: controls),
       ),
   ];
+}
+
+class _SettingsActionButton extends StatelessWidget {
+  const _SettingsActionButton();
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<AppUpdateInfo?>(
+    valueListenable: latestAppUpdate,
+    builder: (context, update, _) {
+      final hasUpdate = update?.hasUpdate == true;
+      return IconButton(
+        tooltip: '设置',
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+        padding: EdgeInsets.zero,
+        icon: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Icon(Icons.settings_outlined),
+            if (hasUpdate)
+              Positioned(
+                right: -1,
+                top: -1,
+                child: Container(
+                  key: const ValueKey('settings-update-dot'),
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.error,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const SettingsPage()),
+        ),
+      );
+    },
+  );
+}
+
+class _AccountAvatarButton extends StatefulWidget {
+  const _AccountAvatarButton();
+
+  @override
+  State<_AccountAvatarButton> createState() => _AccountAvatarButtonState();
+}
+
+class _AccountAvatarButtonState extends State<_AccountAvatarButton> {
+  late ({bool ready, String? avatar, Object? loading}) _avatarState = _pick(
+    snapshot.value,
+  );
+
+  static ({bool ready, String? avatar, Object? loading}) _pick(Map s) => (
+    ready: s['auth'] == 'ready',
+    avatar: (s['profile'] as Map?)?['avatar'] as String?,
+    loading: s['profileLoading'],
+  );
+
+  void _onSnapshot() {
+    final next = _pick(snapshot.value);
+    if (next == _avatarState) return;
+    setState(() => _avatarState = next);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    snapshot.addListener(_onSnapshot);
+  }
+
+  @override
+  void dispose() {
+    snapshot.removeListener(_onSnapshot);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: 'Steam 账号',
+    visualDensity: VisualDensity.compact,
+    constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+    padding: EdgeInsets.zero,
+    onPressed: () => account(context),
+    icon: SteamAvatar({
+      'auth': _avatarState.ready ? 'ready' : 'idle',
+      if (_avatarState.avatar != null)
+        'profile': {'avatar': _avatarState.avatar},
+      'profileLoading': _avatarState.loading,
+    }),
+  );
 }

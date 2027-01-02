@@ -338,7 +338,7 @@ class _LogPageState extends State<LogPage> {
                       children: [
                         Expanded(
                           child: Text(
-                            '隐私日志 · 关闭后停止采集，历史记录保留',
+                            '隐私诊断 · 仅脱敏密钥，关闭后停止采集，历史记录保留',
                             style: theme.textTheme.bodySmall,
                           ),
                         ),

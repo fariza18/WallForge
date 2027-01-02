@@ -395,11 +395,28 @@ internal object WebWallpaperCompatJs {
             }
           }
         }
-        // Wallpaper Engine keeps the entry URL stable so relative assets survive SPA navigation.
+        // Keep the entry path stable so relative assets survive SPA navigation, while allowing same-path query/hash updates.
         for (const name of ['pushState', 'replaceState']) {
-          try { Object.defineProperty(history, name, {configurable: true, value: () => {}}); }
-          catch (_) { try { history[name] = () => {}; } catch (_) {} }
+          const nativeMethod = history[name]?.bind(history);
+          const guarded = function(state, title, url) {
+            if (url === undefined || url === null || url === '') {
+              return nativeMethod?.(state, title);
+            }
+            try {
+              const target = new URL(String(url), location.href);
+              if (target.origin === location.origin && target.pathname === location.pathname) {
+                return nativeMethod?.(state, title, target.pathname + target.search + target.hash);
+              }
+            } catch (_) {}
+          };
+          try { Object.defineProperty(history, name, {configurable: true, value: guarded}); }
+          catch (_) { try { history[name] = guarded; } catch (_) {} }
         }
+        addEventListener('unhandledrejection', event => {
+          const reason = event?.reason;
+          const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason ?? '');
+          try { console.error('UnhandledRejection:', detail); } catch (_) {}
+        });
         const deniedDatabaseRequest = () => {
           const request = Object.assign(new EventTarget(), {
             result: undefined, transaction: null, readyState: 'pending', source: null, onsuccess: null, onerror: null,

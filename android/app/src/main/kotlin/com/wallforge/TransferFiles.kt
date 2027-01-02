@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // Keep high-volume diagnostics out of the UI, clipboard, logcat and ordinary log rotation.
-internal class TransferFiles(root: File, private val limit: Int = 4 * 1024 * 1024) {
+internal class TransferFiles(root: File, private val limit: Int = 8 * 1024 * 1024) {
     private val current = root.resolve("transfer.current")
     private val previous = root.resolve("transfer.previous")
     private val format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)

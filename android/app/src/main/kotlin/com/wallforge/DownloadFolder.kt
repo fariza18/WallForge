@@ -25,9 +25,12 @@ internal fun displayFolderPath(storageId: String?, displayName: String): String 
         .filter { it.isNotEmpty() }.joinToString("/")
 }
 
+internal const val downloadTitleLimit = 55
+internal val invalidDownloadChars = Regex("[\\p{Cc}\\p{Cf}<>:\"/\\\\|?*]")
+
 internal fun downloadFileName(title: String, id: String, extension: String): String {
-    val clean = title.replace(Regex("[\\p{Cc}\\p{Cf}<>:\"/\\\\|?*]"), "_")
-        .trim().trim('.').trim().take(55).removeSuffixHighSurrogate().trimEnd()
+    val clean = title.replace(invalidDownloadChars, "_")
+        .trim().trim('.').trim().take(downloadTitleLimit).removeSuffixHighSurrogate().trimEnd()
     val fallback = if (extension.equals("mpkg", true)) "工坊场景" else "工坊视频"
     return "${clean.ifEmpty { fallback }} [$id].$extension"
 }
@@ -122,7 +125,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
 
     private val directory get() = categoryDirectory("video")
 
-    private fun categoryDirectory(type: String) =
+    internal fun categoryDirectory(type: String) =
         preferences.getString("directory:$type", null)?.let(Uri::parse)
             ?: if (type == "video") preferences.getString("directory", null)?.let(Uri::parse) else null
 
@@ -436,14 +439,13 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
         if (!deleteDocument(directory)) throw IOException()
     }
 
-    override fun mirrorWeb(id: String, title: String, source: File) {
+    override suspend fun mirrorWeb(id: String, title: String, source: File) {
         val parent = categoryDirectory("web") ?: throw UserFailure("下载文件夹不可用，请重新选择")
         deletePendingWeb(id)
         // Keep a stable document URI: some providers change it during rename, breaking crash recovery.
         val temporary = DocumentsContract.createDocument(
             resolver, parent, Document.MIME_TYPE_DIR, "${safeName(title)} [$id]",
-        )
-            ?: throw UserFailure("无法创建网页镜像目录")
+        ) ?: throw UserFailure("无法创建网页镜像目录")
         val temporaryName = info(temporary)?.name?.takeIf { it.isNotEmpty() } ?: run {
             runCatching { deleteTree(temporary) }
             throw UserFailure("无法读取网页镜像目录")
@@ -454,9 +456,11 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
             throw UserFailure("无法登记网页镜像目录")
         }
         try {
+            val directories = hashMapOf("" to temporary)
             for (file in WebPaths.mirrorFiles(source)) {
+                coroutineContext.ensureActive()
                 val relative = file.relativeTo(source).invariantSeparatorsPath
-                val targetParent = ensureRelativeDirectory(temporary, relative.substringBeforeLast('/', ""))
+                val targetParent = ensureRelativeDirectory(directories, relative.substringBeforeLast('/', ""))
                 copyFile(targetParent, file.name, file)
             }
             val old = preferences.getString("web:$id", null)?.let(Uri::parse)
@@ -464,28 +468,30 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
             if (!preferences.edit().putString("web:$id", temporary.toString())
                     .putString("name:web:$id", temporaryName).remove(pendingKey).commit()) throw IOException()
             markAdded("web", id)
-            old?.takeIf { !sameDocument(it, temporary) }?.let {
-                deleteIfEmptyDirectory(it, oldName)
-            }
+            old?.takeIf { !sameDocument(it, temporary) }?.let { deleteIfEmptyDirectory(it, oldName) }
         } catch (error: Exception) {
             runCatching { deleteTree(temporary) }.onSuccess { forgetDocument(pendingKey, temporary) }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             throw error as? UserFailure ?: UserFailure("无法保存网页镜像，请检查文件夹权限")
         }
     }
 
-    private fun ensureRelativeDirectory(root: Uri, path: String): Uri {
-        if (path.isBlank()) return root
-        var current = root
+    private fun ensureRelativeDirectory(cache: MutableMap<String, Uri>, path: String): Uri {
+        cache[path]?.let { return it }
+        var current = cache.getValue("")
+        var prefix = ""
         for (part in path.split('/')) {
-            current = childrenByName(current, part)
-                ?: DocumentsContract.createDocument(resolver, current, Document.MIME_TYPE_DIR, part)
-                    ?.also { requireMirrorName(part, info(it)?.name) }
-                ?: throw IOException()
+            prefix = if (prefix.isEmpty()) part else "$prefix/$part"
+            current = cache.getOrPut(prefix) {
+                childrenByName(current, part)
+                    ?: DocumentsContract.createDocument(resolver, current, Document.MIME_TYPE_DIR, part)
+                        ?.also { requireMirrorName(part, info(it)?.name) } ?: throw IOException()
+            }
         }
         return current
     }
 
-    private fun copyFile(parent: Uri, name: String, source: File) {
+    private suspend fun copyFile(parent: Uri, name: String, source: File) {
         val target = createMirrorFile(
             name,
             create = { mime, label -> DocumentsContract.createDocument(resolver, parent, mime, label) },
@@ -495,9 +501,19 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
                 DocumentsContract.renameDocument(resolver, uri, label)
             },
         )
-        resolver.openOutputStream(target, "w")?.use { output ->
-            source.inputStream().buffered().use { it.copyTo(output) }
-        } ?: throw IOException()
+        resolver.openOutputStream(target, "w")?.use { copyStream(source, it) } ?: throw IOException()
+    }
+
+    private suspend fun copyStream(source: File, output: java.io.OutputStream) {
+        source.inputStream().use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                coroutineContext.ensureActive()
+                val size = input.read(buffer)
+                if (size < 0) break
+                output.write(buffer, 0, size)
+            }
+        }
     }
 
     private fun safeName(value: String) = value.replace(Regex("[\\p{Cc}\\p{Cf}<>:\"/\\\\|?*]"), "_")
@@ -561,17 +577,7 @@ internal class DownloadFolder(context: Context) : SceneDownloads, WebDownloads {
             info(writing)?.name?.takeIf { nonce.toString() in it }?.let { pendingKey = "pending:$it" }
             if (!preferences.edit().putString(pendingKey, writing.toString()).commit()) throw IOException()
             val output = resolver.openOutputStream(writing, "w") ?: throw IOException()
-            output.use { out ->
-                source.inputStream().use { input ->
-                    val buffer = ByteArray(128 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val size = input.read(buffer)
-                        if (size < 0) break
-                        out.write(buffer, 0, size)
-                    }
-                }
-            }
+            output.use { copyStream(source, it) }
             coroutineContext.ensureActive()
             val ready = DocumentsContract.renameDocument(resolver, writing, downloadFileName(title, id, extension))
                 ?: throw IOException()

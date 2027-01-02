@@ -11,7 +11,9 @@ internal object WebWallpaperTapJs {
               }
               return;
             }
-            event.preventDefault(); event.stopImmediatePropagation();
+            event.preventDefault();
+            // Some wallpapers initialize their scene through a programmatic click.
+            if (event.isTrusted) event.stopImmediatePropagation();
           }, {capture:true, passive:false}));
         function tap(u, v) {
           if (paused || !ready || !Number.isFinite(u) || !Number.isFinite(v)) return;

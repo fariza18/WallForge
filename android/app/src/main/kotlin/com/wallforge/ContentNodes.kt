@@ -31,12 +31,15 @@ internal class RouteHistory(private val now: () -> Long = { System.nanoTime() / 
 }
 
 internal class ContentNodes(vararg tiers: List<Server>, private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    internal data class Lease(val server: Server, val generation: Long)
+
     private class Node(val server: Server, val tier: Int) {
         var active = 0
         var nanosPerByte: Double? = null
         var failed = false
         var retryAfter = 0L
         var retired = false
+        var retiredByEdge = false
         var edgeCooldown = false
         var edgeProbe = false
         var samples = 0
@@ -53,18 +56,42 @@ internal class ContentNodes(vararg tiers: List<Server>, private val now: () -> L
     private var samplesSinceProbe = 0
     private var explore = false
     private var order = 0L
+    private var generation = 0L
 
     @Synchronized fun provenServer(): Server? = lastSuccess
 
     @Synchronized fun assignments(labels: NodeLabels) = nodes.filter { it.active > 0 }
         .associate { labels.forServer(it.server) to it.active }
 
-    @Synchronized fun addPrimary(servers: List<Server>) {
+    @Synchronized fun addPrimary(servers: List<Server>): Boolean {
+        var added = false
         for (server in servers) {
             if (nodes.none { it.server.address() == server.address() }) {
                 nodes.add(Node(server, 0))
+                added = true
             }
         }
+        return added
+    }
+
+    @Synchronized fun onNetworkChanged() {
+        generation++
+        lastSuccess = null
+        for (node in nodes) {
+            node.active = 0
+            node.nanosPerByte = null
+            node.samples = 0
+            node.failed = false
+            node.retryAfter = 0L
+            node.edgeCooldown = false
+            node.edgeProbe = false
+            if (node.retiredByEdge) {
+                node.retired = false
+                node.retiredByEdge = false
+            }
+        }
+        samplesSinceProbe = 0
+        explore = false
     }
 
     @Synchronized fun localServers() = nodes.map { it.server }.filter { it.localCache() }
@@ -83,7 +110,10 @@ internal class ContentNodes(vararg tiers: List<Server>, private val now: () -> L
         return explore
     }
 
-    @Synchronized fun acquire(tried: Set<Server>, measure: Boolean): Server? {
+    @Synchronized fun acquire(tried: Set<Server>, measure: Boolean): Server? =
+        acquireLease(tried, measure)?.server
+
+    @Synchronized fun acquireLease(tried: Set<Server>, measure: Boolean): Lease? {
         val time = now()
         val available = nodes.filter { !it.retired && it.server !in tried &&
             (!it.edgeCooldown || measure && time >= it.retryAfter && it.active == 0) }
@@ -113,22 +143,34 @@ internal class ContentNodes(vararg tiers: List<Server>, private val now: () -> L
         node.active++
         node.edgeProbe = node.edgeCooldown
         node.lastUsed = ++order
-        return node.server
+        return Lease(node.server, generation)
     }
 
     @Synchronized fun release(server: Server, bytes: Int, elapsedNanos: Long, failed: Boolean?,
+        retire: Boolean = false, edgeRefused: Boolean = false) =
+        release(Lease(server, generation), bytes, elapsedNanos, failed, retire, edgeRefused)
+
+    @Synchronized fun release(lease: Lease, bytes: Int, elapsedNanos: Long, failed: Boolean?,
         retire: Boolean = false, edgeRefused: Boolean = false) {
-        val node = nodes.first { it.server === server }
+        val node = nodes.first { it.server === lease.server }
+        if (lease.generation != generation) return
         node.active--
         if (failed == null) return
-        node.retired = node.retired || retire || edgeRefused && node.edgeProbe
+        val edgeRetired = edgeRefused && node.edgeProbe
+        if (retire) {
+            node.retired = true
+            node.retiredByEdge = false
+        } else if (edgeRetired && !node.retired) {
+            node.retired = true
+            node.retiredByEdge = true
+        }
         // Responses already in flight at the first refusal cannot undo the cooldown or count as a probe.
         if (node.edgeCooldown && !node.edgeProbe) return
         node.edgeCooldown = edgeRefused
         node.edgeProbe = false
         node.failed = failed
         if (failed) node.retryAfter = now() + 30_000
-        if (!failed) lastSuccess = server
+        if (!failed) lastSuccess = lease.server
         if (!failed && bytes > 0) {
             val sample = elapsedNanos.coerceAtLeast(1).toDouble() / bytes
             node.nanosPerByte = node.nanosPerByte?.let { (it + sample) / 2 } ?: sample

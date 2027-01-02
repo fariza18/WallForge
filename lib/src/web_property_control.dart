@@ -30,7 +30,7 @@ class WebPropertyControl extends StatelessWidget {
         Slider(
           key: ValueKey(property['key']),
           min: min, max: max, value: current,
-          divisions: step != null && step > 0 && max > min ? ((max - min) / step).round().clamp(1, 1000) : null,
+          divisions: _divisions(min, max, step),
           onChanged: onChanged == null || max == min ? null : (v) => onChanged!(v),
         ),
       ]);
@@ -66,8 +66,11 @@ class WebPropertyControl extends StatelessWidget {
       );
     }
     if (type == 'color') {
-      final parts = value.toString().split(RegExp(r'\s+')).map(double.tryParse).toList();
-      final rgb = List<double>.generate(3, (i) => (parts.elementAtOrNull(i) ?? 1).clamp(0, 1));
+      final parts = value.toString().trim().split(RegExp(r'\s+'));
+      final rgb = List<double>.generate(
+        3,
+        (i) => _number(parts.elementAtOrNull(i), 1).clamp(0.0, 1.0),
+      );
       void change(List<double> next) => onChanged?.call(next.join(' '));
       return ExpansionTile(
         tilePadding: EdgeInsets.zero,
@@ -112,6 +115,13 @@ class WebPropertyControl extends StatelessWidget {
       hintText: type == 'file' || type == 'directory' ? '手机端暂不支持选择资源' : null,
       onChanged: onChanged == null ? null : (v) => onChanged!(v),
     );
+  }
+
+  static int? _divisions(double min, double max, double? step) {
+    if (step == null || step <= 0 || max <= min) return null;
+    final count = (max - min) / step;
+    if (!count.isFinite) return null;
+    return count.round().clamp(1, 1000);
   }
 
   static double _number(Object? value, double fallback) =>

@@ -3,6 +3,8 @@ package com.wallforge
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import `in`.dragonbra.javasteam.enums.EResult
@@ -35,27 +37,146 @@ object RuntimeState {
     private var loginJob: Job? = null
     private var disconnectJob: Job? = null
     private var profileJob: Job? = null
+    private var networkReconnectJob: Job? = null
     private var confirmedLogin: Pair<String, String>? = null
     private var retryExpiry: Job? = null
     private var initialized = false
     private var generation = 0
+    private var appForeground = false
+    private val networkReconnectGate = NetworkReconnectGate()
     internal val persistence = QueuePersistence(scope)
     internal val queue = DownloadQueue(persistence::save)
     var downloadJob: Job? = null
     private var restoringDownloads: Job? = null
     private val cleanup = mutableMapOf<String, Job>()
     val busy get() = queue.current != null
+    internal val folderLock = Mutex()
+    var scanningDownloads = false
+        private set
+
+    suspend fun scanFolder(context: Context): Int {
+        awaitRestoration()
+        if (busy || !folderLock.tryLock()) throw UserFailure("请先结束当前操作")
+        scanningDownloads = true
+        try {
+            val queued = queue.savedRows().mapTo(mutableSetOf()) { it.id }
+            return withContext(Dispatchers.IO) { scanDownloads(context, queued) }
+        } finally {
+            scanningDownloads = false
+            folderLock.unlock()
+        }
+    }
+
+    val canAutoReconnectForDownload
+        get() = state["remembered"] == true && !networkReconnectGate.cancelledByUser
     private val wallpaperEngineOwnership: String?
-        get() = if (state["auth"] == "ready" && state["profileLoading"] != true)
-            (state["profile"] as? Map<*, *>)?.get("ownership") as? String else null
+        get() = verifiedWallpaperOwnership(
+            profile = state["profile"] as? Map<*, *>,
+            steamId = session?.takeIf { it.ready }?.steamId,
+            remembered = state["remembered"] == true,
+            online = session?.ready == true,
+            profileLoading = state["profileLoading"] == true,
+        )
 
     internal fun verifiedSession(): SteamSession {
         val online = session?.takeIf { it.ready } ?: throw UserFailure("请先连接 Steam 并通过正版验证")
         requireWallpaperEngineOwned(wallpaperEngineOwnership)
         return online
     }
+
+    internal fun requireDownloadOwnership() {
+        if (session?.ready != true && !canAutoReconnectForDownload) {
+            throw UserFailure("请先连接 Steam 并通过正版验证")
+        }
+        requireWallpaperEngineOwned(wallpaperEngineOwnership)
+    }
+
     val sessionRevision get() = generation
-    fun emit() = sink?.success(state + queue.snapshot() + ("sessionRevision" to generation))
+    fun emit() = sink?.success(
+        state + queue.snapshot() + mapOf(
+            "sessionRevision" to generation,
+            "verifiedOwned" to (wallpaperEngineOwnership == "owned"),
+            "canAutoReconnectForDownload" to canAutoReconnectForDownload,
+        ),
+    )
+
+    private fun watchDefaultNetwork(context: Context) {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { scheduleNetworkReconnect(context, networkEvent = true) }
+                }
+                override fun onLost(network: Network) {
+                    scope.launch { scheduleNetworkReconnect(context, networkEvent = true) }
+                }
+            })
+        }.onFailure { AppLog.record(Event.FOREGROUND, it) }
+    }
+
+    private fun scheduleNetworkReconnect(context: Context, networkEvent: Boolean = false) {
+        val network = defaultNetworkHandle(context)
+        val changed = networkReconnectGate.updateNetwork(network)
+        if (changed) cancelScheduledReconnect()
+        if (networkEvent && !changed) return
+        if (!canAutoReconnectForDownload || networkReconnectJob?.isActive == true) return
+        if (!networkReconnectPending(state["auth"] as? String, session?.ready == true) &&
+            loginJob?.isActive != true
+        ) return
+        val backoff = networkReconnectGate.nextDelayMs(appForeground, busy) ?: return
+        networkReconnectJob = scope.launch {
+            delay(backoff)
+            while (true) {
+                val activeLogin = loginJob?.takeIf { it.isActive } ?: break
+                activeLogin.join()
+            }
+            networkReconnectJob = null
+            if (defaultNetworkHandle(context) != network) {
+                scheduleNetworkReconnect(context)
+            } else if (canAutoReconnectForDownload &&
+                networkReconnectPending(state["auth"] as? String, session?.ready == true) &&
+                networkReconnectGate.beginAttempt(appForeground, busy)
+            ) {
+                connect(context, null, null, restore = true)
+            }
+        }
+    }
+
+    fun onHostResumed(context: Context) {
+        appForeground = true
+        val network = defaultNetworkHandle(context)
+        networkReconnectGate.updateNetwork(network)
+        if (!networkReconnectGate.resumeOnForeground(
+                remembered = state["remembered"] == true,
+                pending = networkReconnectPending(state["auth"] as? String, session?.ready == true),
+            ) || network == null
+        ) return
+
+        cancelScheduledReconnect()
+        val reconnect = scope.launch(start = CoroutineStart.LAZY) {
+            loginJob?.takeIf { it.isActive }?.join()
+            networkReconnectJob = null
+            if (appForeground && defaultNetworkHandle(context) != null &&
+                canAutoReconnectForDownload &&
+                networkReconnectPending(state["auth"] as? String, session?.ready == true)
+            ) connect(context, null, null, restore = true)
+        }
+        networkReconnectJob = reconnect
+        reconnect.start()
+    }
+
+    fun onHostPaused() {
+        appForeground = false
+        if (!busy) cancelScheduledReconnect()
+    }
+
+    private fun cancelScheduledReconnect() {
+        networkReconnectJob?.cancel()
+        networkReconnectJob = null
+    }
+
+    private fun defaultNetworkHandle(context: Context): Long? =
+        context.getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle
     suspend fun awaitCleanup(id: String) { cleanup[id]?.join() }
     fun pause(id: String): Job? {
         val head = queue.current
@@ -156,12 +277,15 @@ object RuntimeState {
     }
     suspend fun deleteItem(context: Context, type: String, id: String, path: String) {
         awaitRestoration()
-        if (queue.current?.id == id) throw UserFailure("请先取消该作品的下载")
-        withContext(Dispatchers.IO) {
-            when (DownloadType.parse(type)) {
-                DownloadType.VIDEO -> VideoLibrary(context).delete(id, path)
-                DownloadType.SCENE -> SceneLibrary(context).delete(id, path)
-                DownloadType.WEB -> WebLibrary(context).delete(id, path)
+        if (scanningDownloads) throw UserFailure("请等待扫描完成")
+        folderLock.withLock {
+            if (queue.current?.id == id) throw UserFailure("请先取消该作品的下载")
+            withContext(Dispatchers.IO) {
+                when (DownloadType.parse(type)) {
+                    DownloadType.VIDEO -> VideoLibrary(context).delete(id, path)
+                    DownloadType.SCENE -> SceneLibrary(context).delete(id, path)
+                    DownloadType.WEB -> WebLibrary(context).delete(id, path)
+                }
             }
         }
     }
@@ -253,6 +377,76 @@ object RuntimeState {
         }
     }
 
+    internal suspend fun queryAnonymousWorkshopDescription(context: Context, id: Long): String? {
+        val (first, reused) = ensureAnonymousSession(context)
+        try {
+            return withContext(Dispatchers.IO) {
+                steamRequest(first::ready) {
+                    withTimeout(10000) { first.workshopDescription(id) }
+                }
+            }
+        } catch (e: SteamLinkLost) {
+            anonymousMutex.withLock { closeAnonymousSession(first) }
+            val signedIn = session?.takeIf { it.ready }
+            if (signedIn != null) {
+                return withContext(Dispatchers.IO) {
+                    steamRequest(signedIn::ready) {
+                        withTimeout(10000) { signedIn.workshopDescription(id) }
+                    }
+                }
+            }
+            if (!reused) throw e
+            val (fresh, _) = ensureAnonymousSession(context)
+            return withContext(Dispatchers.IO) {
+                steamRequest(fresh::ready) {
+                    withTimeout(10000) { fresh.workshopDescription(id) }
+                }
+            }
+        }
+    }
+
+    internal suspend fun queryWorkshopRating(context: Context, id: Long): Map<String, Any>? {
+        val signedIn = session?.takeIf { it.ready }
+        if (signedIn != null) {
+            val result = withContext(Dispatchers.IO) {
+                steamRequest(signedIn::ready) {
+                    withTimeout(10000) { signedIn.workshopRating(id) }
+                }
+            }
+            if (session !== signedIn) throw UserFailure("Steam 登录已变更，请刷新")
+            return result
+        }
+        return queryAnonymousWorkshopRating(context, id)
+    }
+
+    private suspend fun queryAnonymousWorkshopRating(context: Context, id: Long): Map<String, Any>? {
+        val (first, reused) = ensureAnonymousSession(context)
+        try {
+            return withContext(Dispatchers.IO) {
+                steamRequest(first::ready) {
+                    withTimeout(10000) { first.workshopRating(id) }
+                }
+            }
+        } catch (error: SteamLinkLost) {
+            anonymousMutex.withLock { closeAnonymousSession(first) }
+            val signedIn = session?.takeIf { it.ready }
+            if (signedIn != null) {
+                return withContext(Dispatchers.IO) {
+                    steamRequest(signedIn::ready) {
+                        withTimeout(10000) { signedIn.workshopRating(id) }
+                    }
+                }
+            }
+            if (!reused) throw error
+            val (fresh, _) = ensureAnonymousSession(context)
+            return withContext(Dispatchers.IO) {
+                steamRequest(fresh::ready) {
+                    withTimeout(10000) { fresh.workshopRating(id) }
+                }
+            }
+        }
+    }
+
     private fun stopSession() {
         profileJob?.cancel()
         profileJob = null
@@ -271,24 +465,39 @@ object RuntimeState {
         state = state + ("profileLoading" to true)
         emit()
         profileJob = scope.launch {
-            val profile = withContext(Dispatchers.IO) { steam.readProfile() }
+            val cache = SteamProfileCache(context)
+            val profile = try {
+                withContext(Dispatchers.IO) {
+                    steam.readProfile { account ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (generation == current && steam.steamId == account) {
+                                state = state + ("profile" to cache.save(mapOf(
+                                    "steamId" to account, "ownership" to "notOwned",
+                                )))
+                                pauseAll()
+                                emit()
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.record(Event.PROFILE, error)
+                emptyMap()
+            }
             if (generation != current) return@launch
             val partial = profile["nickname"].isNullOrEmpty() || profile["ownership"] in listOf(null, "unknown")
             AppLog.write(Diagnostic(Event.PROFILE, Fault.INCOMPLETE.takeIf { partial }))
-            val display = SteamProfileCache(context).save(profile)
-            state = state + mapOf(
-                "profile" to (display + profile.filterKeys { it == "ownership" }),
-                "profileLoading" to false,
-            )
-            if (busy && wallpaperEngineOwnership != "owned") pauseAll()
+            val account = steam.steamId
+            if (account != null && profile["steamId"] == account) {
+                state = state + ("profile" to cache.save(profile))
+            }
+            state = state + ("profileLoading" to false)
             emit()
         }
     }
     private fun startGeneration(): Int {
         generation++
-        (state["profile"] as? Map<*, *>)?.let { profile ->
-            state = state + ("profile" to profile.filterKeys { it != "ownership" })
-        }
         retryExpiry?.cancel()
         retryExpiry = null
         confirmedLogin = null
@@ -316,6 +525,7 @@ object RuntimeState {
     fun restore(context: Context) {
         if(initialized) return
         initialized = true
+        watchDefaultNetwork(context.applicationContext)
         val savedLoginExists = context.noBackupFilesDir.resolve("login.bin").exists()
         val cachedProfile = SteamProfileCache(context).restoreForSavedLogin(savedLoginExists)
         if (cachedProfile.isNotEmpty()) state = state + ("profile" to cachedProfile)
@@ -323,7 +533,7 @@ object RuntimeState {
             persistence.restore(context.noBackupFilesDir, VideoLibrary(context), SceneLibrary(context), WebLibrary(context), queue)
             emit()
         }
-        if (savedLoginExists) login(context, null, null, true)
+        if (savedLoginExists) connect(context, null, null, restore = true)
     }
     suspend fun awaitRestoration() { restoringDownloads?.join() }
     private fun closeAnonymousSessionAsync() {
@@ -334,6 +544,7 @@ object RuntimeState {
 
     fun logout(context: Context) {
         if(busy) throw UserFailure("请先取消正在进行的下载")
+        cancelScheduledReconnect()
         startGeneration()
         closeAnonymousSessionAsync()
         LoginStore(context).clear()
@@ -342,6 +553,8 @@ object RuntimeState {
     }
     fun cancelLogin() {
         if (busy) throw UserFailure("请先取消正在进行的下载")
+        networkReconnectGate.cancelByUser()
+        cancelScheduledReconnect()
         val remembered = state["remembered"] == true
         startGeneration()
         if (remembered) auth("retry", "已取消连接", remembered = true) else auth("idle")
@@ -355,16 +568,24 @@ object RuntimeState {
     suspend fun sessionForDownload(context: Context, stale: SteamSession? = null): SteamSession {
         fun online() = session?.takeIf { it.ready }
         if (online() == null || online() === stale) {
-            if (state["remembered"] != true) throw UserFailure("请先登录 Steam")
-            if (state["auth"] != "connecting") login(context, null, null, true)
+            if (!canAutoReconnectForDownload) throw UserFailure("请先登录或重新连接 Steam")
+            if (state["auth"] != "connecting") connect(context, null, null, restore = true)
             loginJob?.join()
         }
-        if (online() == null) throw UserFailure((state["hint"] as? String)?.ifBlank { null } ?: "Steam 暂未连接，请重试")
-        profileJob?.join()
+        if (online() == null || online() === stale) {
+            throw UserFailure((state["hint"] as? String)?.ifBlank { null } ?: "Steam 暂未连接，请重试")
+        }
+        if (wallpaperEngineOwnership !in setOf("owned", "notOwned")) profileJob?.join()
         return verifiedSession()
     }
     fun login(context: Context, name: String?, password: String?, restore: Boolean = false) {
         if(name != null && (name.isBlank() || password.isNullOrEmpty())) throw UserFailure("请填写账号和密码")
+        cancelScheduledReconnect()
+        networkReconnectGate.resumeByUser()
+        connect(context, name, password, restore)
+    }
+
+    private fun connect(context: Context, name: String?, password: String?, restore: Boolean) {
         val retry = if (restore) confirmedLogin else null
         val current = startGeneration()
         val remembering = restore && retry == null && context.noBackupFilesDir.resolve("login.bin").exists()
@@ -386,7 +607,7 @@ object RuntimeState {
         }
         loginJob = scope.launch {
             val store = LoginStore(context)
-            var confirmed: Pair<String, String>? = null
+            var confirmed: Pair<String, String>? = retry
             var canRestore = remembering
             try {
                 val endpoints = context.getSharedPreferences("steam_endpoints", Context.MODE_PRIVATE)
@@ -420,9 +641,13 @@ object RuntimeState {
                 if (current != generation) return@launch
                 if (!steam.ready) throw steam.awaitDisconnect()
                 endpoints.edit().putString("direct", steam.endpoint).apply()
+                state = state + ("profile" to (steam.steamId?.let {
+                    SteamProfileCache(context).bindToAccount(it)
+                } ?: emptyMap()))
                 canRestore = canRestore || runCatching { store.save(pair.first,pair.second) }
                     .onFailure { AppLog.record(Event.SAVE_LOGIN, it) }.isSuccess
                 confirmed = null
+                networkReconnectGate.resetAttempts()
                 auth("ready", if(canRestore) "" else "本次登录有效，未能保存登录状态", remembered = canRestore)
                 closeAnonymousSessionAsync()
                 refreshProfile(context)
@@ -435,6 +660,7 @@ object RuntimeState {
                             clearProfile(context)
                         }
                         failLogin(reason.message!!, canRestore && reason is SteamLinkLost, null)
+                        if (reason is SteamLinkLost) scheduleNetworkReconnect(context)
                     }
                 }
             } catch (e: Exception) {
@@ -449,6 +675,7 @@ object RuntimeState {
                     "连接 Steam 超时"
                 } else loginFailureMessage(e)
                 failLogin(hint, canRestore && interrupted, confirmed.takeIf { interrupted })
+                if (remembering && interrupted) scheduleNetworkReconnect(context)
             } finally {
                 if (keepAlive) SteamLoginKeepAlive.stop(context, current)
             }

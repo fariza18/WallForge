@@ -9,8 +9,11 @@ import 'package:html/parser.dart' as html;
 
 import '../filters.dart';
 import '../models/workshop_item.dart';
+import '../models/workshop_rating.dart';
 import 'bridge.dart';
 import 'app_log.dart';
+
+part 'workshop_author_search.dart';
 
 typedef Results = ({List<WorkshopItem> items, int pages});
 
@@ -29,6 +32,10 @@ class WorkshopRepository {
   final String? preferredSource;
   final ValueChanged<String>? onSourceChanged;
   String? _stickySource;
+  String? _communitySessionId;
+  final Map<String, AuthorSearchResult> _authorSearchCache = {};
+  final Map<String, String> _authorCache = {};
+  final Map<String, String?> _vanityCache = {};
   bool _useSteam = false;
   bool _lastOnline = false;
   bool _steamFallbackToWeb = false;
@@ -53,12 +60,30 @@ class WorkshopRepository {
   }
 
   Future<String?> author(String id) async {
-    if (!_online) return null;
+    final steamId = id.trim();
+    if (_authorCache.containsKey(steamId)) return _authorCache[steamId];
+    if (!RegExp(r'^\d+$').hasMatch(steamId)) return null;
     try {
-      return await logOperation(
-        LogEvent.author,
-        () => channel.invokeMethod<String>('workshopAuthor', {'id': id}),
-      );
+      final name = await logOperation(LogEvent.author, () async {
+        if (_online) {
+          try {
+            final name = await channel.invokeMethod<String>('workshopAuthor', {
+              'id': steamId,
+            });
+            if (name?.trim().isNotEmpty == true) return name!.trim();
+          } on Exception {
+            // Public profiles remain available when the Steam session is offline.
+          }
+        }
+        final response = await _dio.get<String>(
+          'https://steamcommunity.com/profiles/$steamId/',
+          queryParameters: const {'xml': '1'},
+          options: Options(connectTimeout: const Duration(seconds: 8)),
+        );
+        return _steamProfileNickname(response.data ?? '');
+      });
+      if (name != null) _authorCache[steamId] = name;
+      return name;
     } on Exception {
       return null;
     }
@@ -72,7 +97,10 @@ class WorkshopRepository {
     final result = await dio.post<Map<String, dynamic>>(
       'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/',
       cancelToken: token,
-      options: Options(contentType: Headers.formUrlEncodedContentType),
+      options: Options(
+        contentType: Headers.formUrlEncodedContentType,
+        responseType: ResponseType.json,
+      ),
       data: {
         'itemcount': ids.length,
         for (final (index, id) in ids.indexed) 'publishedfileids[$index]': id,
@@ -83,18 +111,29 @@ class WorkshopRepository {
       for (final row in entries?.whereType<Map>() ?? const <Map>[])
         if (row['result'] == 1 &&
             row['consumer_app_id'] == 431960 &&
+            row['banned'] != true &&
+            row['banned'] != 1 &&
             ids.contains('${row['publishedfileid']}'))
           row,
     ];
   }
 
   Future<WorkshopItem?> lookupItem(String id, CancelToken token) async {
-    final row = (await _publishedFiles(_dio, [id], token: token)).firstOrNull;
-    if (row == null) return null;
-    return WorkshopItem.fromSteam({
-      ...Map<String, dynamic>.from(row),
-      'short_description': row['description'],
-    }, const {});
+    return (await lookupItems([id], token))[id];
+  }
+
+  Future<Map<String, WorkshopItem>> lookupItems(
+    List<String> ids,
+    CancelToken token,
+  ) async {
+    final rows = await _publishedFiles(_dio, ids, token: token);
+    return {
+      for (final row in rows)
+        '${row['publishedfileid']}': WorkshopItem.fromSteam({
+          ...Map<String, dynamic>.from(row),
+          'short_description': row['description'],
+        }, const {}),
+    };
   }
 
   static Future<Map<String, String>> previewUrls(List<String> ids) async {
@@ -387,15 +426,80 @@ class WorkshopRepository {
     throw const FormatException('未能读取工坊结果，请重试或更换排序');
   }
 
+  Future<String> _steamDescription(String id, CancelToken token) async {
+    if (token.isCancelled) throw token.cancelError!;
+    final requestId = ++_nextQuery;
+    var pending = true;
+    unawaited(
+      token.whenCancel.then((_) async {
+        if (pending) {
+          await channel
+              .invokeMethod<void>('cancelWorkshopQuery', {
+                'requestId': requestId,
+              })
+              .catchError((Object _) {});
+        }
+      }),
+    );
+    try {
+      final text = await channel.invokeMethod<String>('workshopDescription', {
+        'requestId': requestId,
+        'id': id,
+      });
+      if (token.isCancelled) throw token.cancelError!;
+      if (text == null) {
+        throw PlatformException(code: 'WORKSHOP_NETWORK', message: '无法读取作品详情');
+      }
+      return text;
+    } on PlatformException {
+      if (token.isCancelled) throw token.cancelError!;
+      rethrow;
+    } finally {
+      pending = false;
+    }
+  }
+
+  Future<String> _webDescription(String id, CancelToken token) async {
+    final response = await _dio.get<String>(
+      'https://steamcommunity.com/sharedfiles/filedetails/',
+      queryParameters: {'id': id, 'l': 'schinese'},
+      cancelToken: token,
+      options: Options(connectTimeout: const Duration(seconds: 5)),
+    );
+    return compute(_decodeDescription, response.data!);
+  }
+
   Future<String> description(String id, CancelToken token) =>
       logOperation(LogEvent.details, () async {
-        final response = await _dio.get<String>(
-          'https://steamcommunity.com/sharedfiles/filedetails/',
-          queryParameters: {'id': id, 'l': 'schinese'},
-          cancelToken: token,
-        );
-        return compute(_decodeDescription, response.data!);
+        final preferSteam = _online || _useSteam || _stickySource == 'steam';
+        if (preferSteam) {
+          try {
+            return await _steamDescription(id, token);
+          } on PlatformException {
+            if (token.isCancelled) throw token.cancelError!;
+            return _webDescription(id, token);
+          } on MissingPluginException {
+            return _webDescription(id, token);
+          }
+        }
+        try {
+          return await _webDescription(id, token);
+        } on DioException catch (error) {
+          if (token.isCancelled || !canRetryCommunity(error)) rethrow;
+          return _steamDescription(id, token);
+        }
       });
+
+  Future<WorkshopRating?> rating(String id, CancelToken token) async {
+    try {
+      final data = await _steamPage('workshopItemRating', {'id': id}, token);
+      if (token.isCancelled) throw token.cancelError!;
+      return WorkshopRating.fromMap(data);
+    } on Exception {
+      if (token.isCancelled) throw token.cancelError!;
+      return null;
+    }
+  }
 
   static String _decodeDescription(String body) {
     final doc = html.parse(body);
@@ -407,4 +511,19 @@ class WorkshopRepository {
     }
     return element?.text.trim() ?? '';
   }
+}
+
+String? _steamProfileNickname(String xml) {
+  final content = RegExp(
+    r'<steamID\b[^>]*>(.*?)</steamID>',
+    caseSensitive: false,
+    dotAll: true,
+  ).firstMatch(xml)?.group(1);
+  if (content == null) return null;
+  final cdata = RegExp(
+    r'^\s*<!\[CDATA\[(.*)\]\]>\s*$',
+    dotAll: true,
+  ).firstMatch(content)?.group(1);
+  final nickname = cdata ?? html.parseFragment(content).text?.trim() ?? '';
+  return nickname.isEmpty ? null : nickname;
 }

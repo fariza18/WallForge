@@ -63,6 +63,14 @@ internal class SteamWebSocket(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (finished.get()) return
             AppLog.write(Diagnostic(Event.SOCKET, Fault.of(t), status = response?.code))
+            if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                PrivacyLog.debug(
+                    "Steam连接失败",
+                    "endpoint=${endpoint.hostString}:${endpoint.port} status=${response?.code ?: -1} " +
+                        "err=${t.javaClass.simpleName}: ${t.message.orEmpty()}",
+                    failed = true,
+                )
+            }
             finish(false, socketFailure(t, response?.code))
         }
     }

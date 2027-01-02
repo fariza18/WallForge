@@ -97,8 +97,8 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
   double get currentScale =>
       draftScale ?? (state['scale'] as num? ?? 0.75).toDouble();
   int get currentRotation {
-    final value = draftRotation ?? (state['rotation'] as num? ?? 0).toInt();
-    return value == 90 || value == 180 || value == 270 ? value : 0;
+    final value = draftRotation ?? (state['rotation'] as num? ?? 90).toInt();
+    return const {0, 90, 180, 270}.contains(value) ? value : 90;
   }
 
   bool get supportsParallax => state['supportsParallax'] != false;
@@ -396,6 +396,7 @@ class _WebWallpaperSheetState extends State<_WebWallpaperSheet>
         })
         .whenComplete(() => wallpaperRevision.value++);
     final applied = result?['applied'] == true;
+    if (applied) await clearWallpaperRecoveryIgnore();
     final rawRotation = result?['rotation'];
     final returnedRotation =
         rawRotation is num &&

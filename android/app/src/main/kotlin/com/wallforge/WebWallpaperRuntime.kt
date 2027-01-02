@@ -24,6 +24,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CopyOnWriteArraySet
 import org.json.JSONObject
 
@@ -65,6 +66,7 @@ internal class WebWallpaperRuntime(
     private var powerSaveReceiverRegistered = false
     private var visibilityGeneration = 0
     private var viewSuspended = false
+    private val destroyRequested = AtomicBoolean(false)
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             mainHandler.post { if (!destroyed && !paused) apply() }
@@ -113,15 +115,23 @@ internal class WebWallpaperRuntime(
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
-                if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                val level = message.messageLevel()
+                if (level == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
                     consoleErrors.incrementAndGet()
                     AppLog.write(Diagnostic(Event.WEB_FAILED, Fault.FORMAT, count = 1))
-                    if (BuildConfig.PRIVATE_DIAGNOSTICS) {
-                        val safeError = PrivacyLog.summarizeWebConsole(
-                            message.message(), message.sourceId(), id, assets.entryUrl, message.lineNumber(),
-                        )
-                        PrivacyLog.webConsole(view.context, id, title, safeError)
-                    }
+                }
+                if (BuildConfig.PRIVATE_DIAGNOSTICS && (
+                        level == android.webkit.ConsoleMessage.MessageLevel.ERROR ||
+                            level == android.webkit.ConsoleMessage.MessageLevel.WARNING
+                    )) {
+                    val safeError = PrivacyLog.summarizeWebConsole(
+                        message.message(), message.sourceId(), id, assets.entryUrl, message.lineNumber(),
+                    )
+                    PrivacyLog.webConsole(
+                        view.context, id, title, safeError,
+                        rawMessage = "[${level.name}] ${message.message().orEmpty()}",
+                        rawSource = message.sourceId().orEmpty(),
+                    )
                 }
                 return true
             }
@@ -151,14 +161,15 @@ internal class WebWallpaperRuntime(
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val denied = !assets.accepts(request.url.toString())
-                if (denied) PrivacyLog.webNavigation(view.context, id, title)
+                val url = request.url.toString()
+                val denied = !assets.accepts(url)
+                if (denied) PrivacyLog.webNavigation(view.context, id, title, url)
                 return denied
             }
             @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
                 val denied = !assets.accepts(url)
-                if (denied) PrivacyLog.webNavigation(view.context, id, title)
+                if (denied) PrivacyLog.webNavigation(view.context, id, title, url)
                 return denied
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -170,7 +181,7 @@ internal class WebWallpaperRuntime(
                     val resource = network.open(url, request.method, request.requestHeaders)
                     if (resource.failureReason.isNotEmpty()) {
                         PrivacyLog.webResource(view.context, id, title, assets.resourceKind(url), request.method,
-                            resource.failureReason)
+                            resource.failureReason, url)
                     }
                     return WebResourceResponse(resource.mime, resource.encoding, resource.status,
                         resource.reason, resource.headers, resource.stream)
@@ -183,8 +194,8 @@ internal class WebWallpaperRuntime(
                 }
                 if (asset.status !in setOf(200, 206)) {
                     PrivacyLog.webResource(
-                        view.context, id, title, assets.resourceKind(request.url.toString()), request.method,
-                        asset.failureReason,
+                        view.context, id, title, assets.resourceKind(url), request.method,
+                        asset.failureReason, url,
                     )
                 }
                 return response(asset)
@@ -361,6 +372,11 @@ internal class WebWallpaperRuntime(
     }
 
     fun destroy() {
+        if (!destroyRequested.compareAndSet(false, true)) return
+        if (!mainThreadAction.run(::destroyOnMain)) destroyRequested.set(false)
+    }
+
+    private fun destroyOnMain() {
         if (destroyed) return
         destroyed = true
         visibilityGeneration++
@@ -383,6 +399,7 @@ internal class WebWallpaperRuntime(
         }
         removeStore()
         instances.remove(this)
+        runCatching { view.clearCache(true) }
         runCatching { view.onPause() }
         if (instances.none { !it.paused && !it.destroyed }) runCatching { view.pauseTimers() }
         runCatching { view.stopLoading() }
@@ -391,8 +408,23 @@ internal class WebWallpaperRuntime(
         runCatching { view.destroy() }
     }
 
-    private companion object {
-        val instances = CopyOnWriteArraySet<WebWallpaperRuntime>()
+    companion object {
+        private val mainThreadAction = MainThreadAction(
+            { Looper.myLooper() == Looper.getMainLooper() },
+            { action -> Handler(Looper.getMainLooper()).post { action() } },
+        )
+        private val instances = CopyOnWriteArraySet<WebWallpaperRuntime>()
+
+        fun clearDiskCache(context: Context) {
+            mainThreadAction.run {
+                val cacheView = WebView(context.applicationContext)
+                try {
+                    cacheView.clearCache(true)
+                } finally {
+                    cacheView.destroy()
+                }
+            }
+        }
     }
 
 }

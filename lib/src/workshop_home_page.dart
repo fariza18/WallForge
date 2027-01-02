@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -13,12 +14,16 @@ import 'layout_settings.dart';
 import 'library_floating_dock.dart' show floatingDockBottom;
 import 'light_curtain_refresh.dart';
 import 'models/workshop_item.dart';
+import 'services/app_update.dart';
 import 'services/bridge.dart';
 import 'services/image_cache.dart';
 import 'services/workshop_pages.dart';
 import 'services/workshop_repository.dart';
 import 'subscriptions_page.dart';
 import 'viewer.dart';
+import 'workshop_id.dart';
+import 'workshop_inline_search.dart';
+import 'workshop_inline_search_controller.dart';
 import 'workshop_page_dock.dart';
 
 class WorkshopHomePage extends StatefulWidget {
@@ -44,6 +49,7 @@ class _HomeState extends State<WorkshopHomePage> {
         preferredSource: widget.initialBrowseSource,
         onSourceChanged: (source) => unawaited(saveBrowseSource(source)),
       );
+  late final inlineSearch = InlineSearchController(repo);
   final search = TextEditingController(), scroll = ScrollController();
   final items = <WorkshopItem>[];
   final itemIds = <String>{};
@@ -51,6 +57,10 @@ class _HomeState extends State<WorkshopHomePage> {
   bool sending = false;
   bool hasDownloads = downloads(snapshot.value).isNotEmpty;
   String query = '';
+  WorkshopSearchMode _searchMode = WorkshopSearchMode.name;
+  final Map<WorkshopSearchMode, String> _modeInputs = {
+    for (final mode in WorkshopSearchMode.values) mode: '',
+  };
   late Filters filters = widget.saved?.filters ?? Filters();
   late Ranking sort = widget.saved?.sort ?? Ranking.year;
   bool? _sizeAscending;
@@ -69,7 +79,6 @@ class _HomeState extends State<WorkshopHomePage> {
   int get _perPage => _paged ? _pagedSize : 50;
   WorkshopPages _newPages() =>
       WorkshopPages(repo, next: currentPage, perPage: _perPage);
-
   String get _group => browseCacheKey(query, filters, sort);
   String get _cacheKey =>
       _paged ? browsePageKey(_group, currentPage, _perPage) : _group;
@@ -88,21 +97,50 @@ class _HomeState extends State<WorkshopHomePage> {
   @override
   void initState() {
     super.initState();
+    inlineSearch.addListener(_onInlineSearchChange);
     browseLayoutSettings.addListener(updateLayout);
     snapshot.addListener(onSnapshotChange);
     scroll.addListener(onScroll);
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(checkAppUpdate(force: false).catchError((_) => null));
+      unawaited(
+        channel
+            .invokeMethod<void>('requestNotificationPermission')
+            .catchError((_) {}),
+      );
+    }
     load();
+  }
+
+  void _onInlineSearchChange() {
+    if (mounted) setState(() {});
   }
 
   void onSnapshotChange() {
     final auth = snapshot.value['auth']?.toString();
-    if (auth != lastAuth) {
+    final authChanged = auth != lastAuth;
+    if (authChanged) {
       browseCache.clear();
       _cacheable = false;
     }
     lastAuth = auth;
     final active = downloads(snapshot.value).isNotEmpty;
-    if (hasDownloads != active) setState(() => hasDownloads = active);
+    if (authChanged || hasDownloads != active) {
+      setState(() {
+        hasDownloads = active;
+        if (auth != 'ready') {
+          inlineSearch.clear();
+          if (_searchMode != WorkshopSearchMode.name) {
+            _modeInputs[_searchMode] = search.text;
+            _searchMode = WorkshopSearchMode.name;
+            search.text = _modeInputs[WorkshopSearchMode.name] ?? '';
+            search.selection = TextSelection.collapsed(
+              offset: search.text.length,
+            );
+          }
+        }
+      });
+    }
     if (!_paged && loading && pages.next == 1 && auth == 'ready') {
       checkAheadAfterLayout();
       WidgetsBinding.instance.scheduleFrame();
@@ -111,6 +149,18 @@ class _HomeState extends State<WorkshopHomePage> {
 
   void onScroll() {
     if (!scroll.hasClients) return;
+    if (inlineSearch.active) {
+      final show = scroll.offset > 700;
+      if (show != showBackToTop) setState(() => showBackToTop = show);
+      if (inlineSearch.kind == InlineSearchKind.authorWorks &&
+          !inlineSearch.loading &&
+          inlineSearch.error == null &&
+          inlineSearch.authorWorksMore &&
+          scroll.position.extentAfter < 400) {
+        unawaited(inlineSearch.loadMoreAuthorWorks());
+      }
+      return;
+    }
     if (!_paged) {
       pages.scrolled(
         scroll.position,
@@ -118,9 +168,7 @@ class _HomeState extends State<WorkshopHomePage> {
       );
     }
     final show = scroll.offset > 700;
-    if (show != showBackToTop) {
-      setState(() => showBackToTop = show);
-    }
+    if (show != showBackToTop) setState(() => showBackToTop = show);
     if (!_paged) loadAhead();
   }
 
@@ -170,12 +218,17 @@ class _HomeState extends State<WorkshopHomePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) {
+      inlineSearch.cancelPending(notify: false);
+    }
     checkAheadAfterLayout();
   }
 
   @override
   void dispose() {
     previewPriority.clearGrid();
+    inlineSearch.removeListener(_onInlineSearchChange);
+    inlineSearch.dispose();
     browseLayoutSettings.removeListener(updateLayout);
     snapshot.removeListener(onSnapshotChange);
     pages.cancel();
@@ -252,9 +305,7 @@ class _HomeState extends State<WorkshopHomePage> {
         };
       }
     } finally {
-      if (mounted && pages == current) {
-        setState(() => loading = false);
-      }
+      if (mounted && pages == current) setState(() => loading = false);
     }
   }
 
@@ -278,9 +329,7 @@ class _HomeState extends State<WorkshopHomePage> {
         ..addAll(cached.items.map((item) => item.id));
       pages = restored;
       _cacheable = true;
-      if (_paged) {
-        totalPages = math.max(currentPage, cached.last ?? currentPage);
-      }
+      if (_paged) totalPages = math.max(currentPage, cached.last ?? currentPage);
       loading = false;
       error = null;
       showBackToTop = !_paged && cached.scrollOffset > 700;
@@ -310,11 +359,56 @@ class _HomeState extends State<WorkshopHomePage> {
     _switchBrowse();
   }
 
+  void _changeSearchMode(WorkshopSearchMode next) {
+    if (!mounted || snapshot.value['auth'] != 'ready' || next == _searchMode) {
+      return;
+    }
+    inlineSearch.cancelPending();
+    _modeInputs[_searchMode] = search.text;
+    setState(() {
+      _searchMode = next;
+      search.text = _modeInputs[next] ?? '';
+      search.selection = TextSelection.collapsed(offset: search.text.length);
+    });
+  }
+
+  void _exitInlineSearch() {
+    if (!inlineSearch.active) return;
+    selected.clear();
+    inlineSearch.clear();
+    if (scroll.hasClients) scroll.jumpTo(0);
+  }
+
+  void _clearNameSearch() {
+    if (query.isEmpty) return;
+    _saveCurrentCache();
+    query = '';
+    currentPage = 1;
+    totalPages = 1;
+    _switchBrowse();
+  }
+
   void submit() {
     FocusScope.of(context).unfocus();
-    final refresh = search.text.trim() == query;
+    final raw = search.text.trim();
+    search.clear();
+    _modeInputs[_searchMode] = '';
+    if (_searchMode == WorkshopSearchMode.id) {
+      if (raw.isEmpty) return;
+      if (scroll.hasClients) scroll.jumpTo(0);
+      unawaited(inlineSearch.runIdSearch(raw));
+      return;
+    }
+    if (_searchMode == WorkshopSearchMode.author) {
+      if (raw.isEmpty) return;
+      if (scroll.hasClients) scroll.jumpTo(0);
+      unawaited(inlineSearch.runAuthorSearch(raw));
+      return;
+    }
+    inlineSearch.clear();
+    final refresh = raw == query;
     if (!refresh || currentPage != 1) _saveCurrentCache();
-    query = search.text.trim();
+    query = raw;
     currentPage = 1;
     totalPages = 1;
     _switchBrowse(forceRefresh: refresh);
@@ -322,15 +416,27 @@ class _HomeState extends State<WorkshopHomePage> {
 
   void applyFilters(Filters value, {Ranking? ranking}) {
     FocusScope.of(context).unfocus();
-    final changed =
-        browseCacheKey(search.text, value, ranking ?? sort) != _group;
+    final exitedInline = inlineSearch.active;
+    inlineSearch.clear();
+    final typed = _searchMode == WorkshopSearchMode.name
+        ? search.text.trim()
+        : '';
+    final nextQuery = typed.isNotEmpty ? typed : query;
+    if (typed.isNotEmpty) {
+      search.clear();
+      _modeInputs[WorkshopSearchMode.name] = '';
+    }
+    final changed = browseCacheKey(nextQuery, value, ranking ?? sort) != _group;
     if (changed) _saveCurrentCache();
-    query = search.text.trim();
+    query = nextQuery;
     filters = value;
     if (!_canSortSize) _sizeAscending = null;
     if (ranking != null) sort = ranking;
     unawaited(saveBrowseFilters(filters, sort));
-    if (!changed && items.isNotEmpty && error == null) return;
+    if (!changed && items.isNotEmpty && error == null) {
+      if (exitedInline) setState(() {});
+      return;
+    }
     currentPage = 1;
     totalPages = 1;
     _switchBrowse();
@@ -379,6 +485,99 @@ class _HomeState extends State<WorkshopHomePage> {
     if (mounted && next != null && next != filters) applyFilters(next);
   }
 
+  Widget _buildGrid(
+    List<WorkshopItem> list,
+    int columns,
+    bool landscape, {
+    bool placeholder = false,
+  }) {
+    final selecting = selected.isNotEmpty;
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(16, landscape ? 3 : 0, 16, 0),
+      sliver: SliverGrid.builder(
+        gridDelegate: WorkshopGrid(
+          list.length,
+          columns,
+          landscape,
+          (first, last, ahead) =>
+              previewPriority.update(list, first, last, ahead),
+        ),
+        itemCount: placeholder ? 6 : list.length,
+        itemBuilder: (context, i) {
+          if (placeholder) return const BrowsePlaceholderCard();
+          final item = list[i];
+          final canDownload = _downloadableTypes.contains(item.type);
+          return WallpaperTile(
+            item,
+            key: ValueKey(item.id),
+            compact: !landscape && columns >= 4,
+            selected: selecting && canDownload
+                ? selected.containsKey(item.id)
+                : null,
+            onLongPress: canDownload ? () => toggleDownload(item) : null,
+            onTap: selecting
+                ? () => toggleDownload(item)
+                : () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => Details(item, repo)),
+                  ),
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _buildBodySlivers(
+    List<WorkshopItem> display,
+    int columns,
+    bool landscape,
+    bool initial,
+  ) {
+    if (inlineSearch.active) {
+      return buildInlineSearchSlivers(
+        controller: inlineSearch,
+        buildGrid: (list) => _buildGrid(list, columns, landscape),
+        onExit: _exitInlineSearch,
+        onBackToCandidates: () {
+          selected.clear();
+          inlineSearch.backToAuthorCandidates();
+          if (scroll.hasClients) scroll.jumpTo(0);
+        },
+        onSelectAuthor: (author) {
+          if (scroll.hasClients) scroll.jumpTo(0);
+          unawaited(inlineSearch.selectAuthor(author));
+        },
+      );
+    }
+    return [
+      if (query.isNotEmpty)
+        InlineSearchBannerSliver(
+          label: '搜索「$query」',
+          onBack: _clearNameSearch,
+        ),
+      if (query.isNotEmpty && initial)
+        InlineSearchLoadingSliver(message: '搜索中…', onBack: _clearNameSearch)
+      else ...[
+        if (initial || items.isNotEmpty)
+          _buildGrid(display, columns, landscape, placeholder: initial),
+        BrowseFooterSliver(
+          loading: loading,
+          empty: items.isEmpty,
+          more: pages.more,
+          error: error,
+          paged: _paged,
+          hasOtherPages: totalPages > 1 || currentPage > 1,
+          onRetry: () => load(reset: _paged),
+          onReset: () {
+            search.clear();
+            query = '';
+            applyFilters(Filters());
+          },
+        ),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final initial = loading && items.isEmpty;
@@ -402,6 +601,10 @@ class _HomeState extends State<WorkshopHomePage> {
       adjust: adjust,
       filters: filters,
       openSubscriptions: openSubscriptions,
+      searchMode: _searchMode,
+      onSearchModeChanged: snapshot.value['auth'] == 'ready'
+          ? _changeSearchMode
+          : null,
       sortOptions: [
         for (final r in Ranking.values) r.label,
         if (_canSortSize) ...['本页体积从小到大', '本页体积从大到小'],
@@ -439,12 +642,20 @@ class _HomeState extends State<WorkshopHomePage> {
       changeFilters: applyFilters,
     );
     final showPageDock =
-        _paged && !selecting && (items.isNotEmpty || totalPages > 1);
+        !inlineSearch.active &&
+        _paged &&
+        !selecting &&
+        (items.isNotEmpty || totalPages > 1);
     final canvas = Theme.of(context).colorScheme.surfaceContainerLowest;
     return PopScope(
-      canPop: !selecting,
+      canPop: !selecting && !inlineSearch.active,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped && selecting && !sending) setState(selected.clear);
+        if (popped) return;
+        if (selecting && !sending) {
+          setState(selected.clear);
+        } else if (inlineSearch.active) {
+          _exitInlineSearch();
+        }
       },
       child: Scaffold(
         backgroundColor: canvas,
@@ -469,6 +680,13 @@ class _HomeState extends State<WorkshopHomePage> {
             children: [
               LightCurtainRefresh(
                 onRefresh: () async {
+                  if (inlineSearch.active) {
+                    await inlineSearch.refresh();
+                    if (mounted && inlineSearch.error != null) {
+                      throw StateError(inlineSearch.error!);
+                    }
+                    return;
+                  }
                   browseCache.remove(_cacheKey);
                   await load(reset: true);
                   if (mounted && error != null) throw StateError(error!);
@@ -483,74 +701,14 @@ class _HomeState extends State<WorkshopHomePage> {
                     ...browseHeader(
                       context,
                       controls: controls,
+                      repo: repo,
                       hasDownloads: hasDownloads,
                       selectedCount: selected.length,
                       sending: sending,
                       clearSelection: () => setState(selected.clear),
                       downloadSelected: downloadSelected,
                     ),
-                    if (initial || items.isNotEmpty)
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          16,
-                          landscape ? 3 : 0,
-                          16,
-                          0,
-                        ),
-                        sliver: SliverGrid.builder(
-                          gridDelegate: WorkshopGrid(
-                            items.length,
-                            columns,
-                            landscape,
-                            (first, last, ahead) => previewPriority.update(
-                              display,
-                              first,
-                              last,
-                              ahead,
-                            ),
-                          ),
-                          itemCount: initial ? 6 : items.length,
-                          itemBuilder: (context, i) {
-                            if (initial) return const BrowsePlaceholderCard();
-                            final item = display[i];
-                            final canDownload = _downloadableTypes.contains(
-                              item.type,
-                            );
-                            return WallpaperTile(
-                              item,
-                              key: ValueKey(item.id),
-                              compact: !landscape && columns >= 4,
-                              selected: selecting && canDownload
-                                  ? selected.containsKey(item.id)
-                                  : null,
-                              onLongPress: canDownload
-                                  ? () => toggleDownload(item)
-                                  : null,
-                              onTap: selecting
-                                  ? () => toggleDownload(item)
-                                  : () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) => Details(item, repo),
-                                      ),
-                                    ),
-                            );
-                          },
-                        ),
-                      ),
-                    BrowseFooterSliver(
-                      loading: loading,
-                      empty: items.isEmpty,
-                      more: pages.more,
-                      error: error,
-                      paged: _paged,
-                      hasOtherPages: totalPages > 1 || currentPage > 1,
-                      onRetry: () => load(reset: _paged),
-                      onReset: () {
-                        search.clear();
-                        applyFilters(Filters());
-                      },
-                    ),
+                    ..._buildBodySlivers(display, columns, landscape, initial),
                   ],
                 ),
               ),

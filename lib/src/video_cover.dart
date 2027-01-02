@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -118,10 +119,20 @@ class LibraryGroups {
 }
 
 class VideoCovers {
-  VideoCovers(this.rows, {this.lookup = WorkshopRepository.previewUrls});
+  VideoCovers(
+    this.rows, {
+    this.lookup = WorkshopRepository.previewUrls,
+    this.retryDelays = defaultRetryDelays,
+  });
+  static const defaultRetryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+  ];
   final List<Map> rows;
   late final groups = LibraryGroups(rows);
   final Future<Map<String, String>> Function(List<String>) lookup;
+  final List<Duration> retryDelays;
   final _lookups = <int, Future<Map<String, String>>>{};
   final _covers = <String, Future<String?>>{};
 
@@ -137,7 +148,13 @@ class VideoCovers {
 
   Future<String?> repair(int index) {
     final id = rows[index]['id'] as String;
-    return _covers.putIfAbsent(id, () => _backfill(index, id));
+    return _covers.putIfAbsent(id, () {
+      final task = _backfill(index, id);
+      return task.then((saved) {
+        if (saved == null || saved.isEmpty) _covers.remove(id);
+        return saved;
+      });
+    });
   }
 
   Future<String?> _backfill(int index, String id) async {
@@ -149,9 +166,24 @@ class VideoCovers {
           for (var i = start; i < rows.length && i < start + size; i++)
             if (needsPreview(i)) rows[i]['id'] as String,
         ];
-        return logOperation(LogEvent.lookup, () => lookup(ids));
+        final future = logOperation(LogEvent.lookup, () => lookup(ids));
+        return future.then(
+          (result) {
+            if (result.isEmpty && ids.isNotEmpty) _lookups.remove(start);
+            return result;
+          },
+          onError: (Object error, StackTrace stack) {
+            _lookups.remove(start);
+            Error.throwWithStackTrace(error, stack);
+          },
+        );
       });
-      final file = await workshopPreviewFile(urls[id] ?? '');
+      final url = urls[id] ?? '';
+      if (url.isEmpty) {
+        _lookups.remove(start);
+        return null;
+      }
+      final file = await workshopPreviewFile(url);
       if (file == null) return null;
       final saved = await channel.invokeMethod<String>('saveVideoCover', {
         'id': id,
@@ -167,10 +199,71 @@ class VideoCovers {
   }
 }
 
-class VideoCover extends StatelessWidget {
+class VideoCover extends StatefulWidget {
   const VideoCover(this.covers, this.index, {super.key});
   final VideoCovers covers;
   final int index;
+
+  @override
+  State<VideoCover> createState() => _VideoCoverState();
+}
+
+class _VideoCoverState extends State<VideoCover> {
+  Future<String?>? _future;
+  Timer? _retryTimer;
+  String? _id;
+  int _retryAttempt = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFuture(resetRetries: true);
+  }
+
+  @override
+  void didUpdateWidget(VideoCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.covers != widget.covers ||
+        oldWidget.index != widget.index ||
+        _id != widget.covers.rows[widget.index]['id']) {
+      _syncFuture(resetRetries: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _retryTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncFuture({required bool resetRetries}) {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    if (resetRetries) _retryAttempt = 0;
+    final row = widget.covers.rows[widget.index];
+    _id = row['id'] as String?;
+    if (!widget.covers.needsPreview(widget.index)) {
+      _future = null;
+      return;
+    }
+    final request = widget.covers.repair(widget.index);
+    _future = request;
+    unawaited(
+      request.then((saved) {
+        if (!mounted || !identical(_future, request)) return;
+        if (saved != null && saved.isNotEmpty) return;
+        if (!widget.covers.needsPreview(widget.index)) return;
+        final delays = widget.covers.retryDelays;
+        if (_retryAttempt >= delays.length) return;
+        final delay = delays[_retryAttempt++];
+        _retryTimer?.cancel();
+        _retryTimer = Timer(delay, () {
+          if (!mounted || !widget.covers.needsPreview(widget.index)) return;
+          setState(() => _syncFuture(resetRetries: false));
+        });
+      }),
+    );
+  }
 
   Widget image(BuildContext context, String? path) {
     final colors = Theme.of(context).colorScheme;
@@ -197,17 +290,17 @@ class VideoCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final path = covers.rows[index]['cover'] as String?;
+    final path = widget.covers.rows[widget.index]['cover'] as String?;
     return SizedBox(
       width: 64,
       height: 48,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: !covers.needsPreview(index)
+        child: !widget.covers.needsPreview(widget.index)
             ? image(context, path)
             : FutureBuilder<String?>(
-                key: ValueKey(covers.rows[index]['id']),
-                future: covers.repair(index),
+                key: ValueKey(_id),
+                future: _future,
                 builder: (context, result) {
                   if (result.connectionState == ConnectionState.waiting) {
                     return ColoredBox(

@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'browse_sort.dart';
 import 'filters.dart';
+import 'search_mode_dropdown.dart';
+import 'workshop_id.dart';
 import 'workshop_page_dock.dart';
 import 'theme.dart';
 
@@ -21,6 +23,11 @@ class BrowseControls extends StatelessWidget {
     required this.changeSort,
     this.openSubscriptions,
     this.shortLabel,
+    this.trailing,
+    this.searchMode = WorkshopSearchMode.name,
+    this.onSearchModeChanged,
+    this.disabledSearchModes = const {},
+    this.onDisabledSearchModeTap,
   });
   final bool showSearch;
   final TextEditingController search;
@@ -32,6 +39,11 @@ class BrowseControls extends StatelessWidget {
   final int sortIndex;
   final String? shortLabel;
   final ValueChanged<int> changeSort;
+  final Widget? trailing;
+  final WorkshopSearchMode searchMode;
+  final ValueChanged<WorkshopSearchMode>? onSearchModeChanged;
+  final Set<WorkshopSearchMode> disabledSearchModes;
+  final ValueChanged<WorkshopSearchMode>? onDisabledSearchModeTap;
   bool get subscriptions => openSubscriptions == null;
 
   String? get quickType {
@@ -73,6 +85,10 @@ class BrowseControls extends StatelessWidget {
             submit: submit,
             adjust: adjust,
             subscriptions: subscriptions,
+            searchMode: searchMode,
+            onSearchModeChanged: onSearchModeChanged,
+            disabledSearchModes: disabledSearchModes,
+            onDisabledSearchModeTap: onDisabledSearchModeTap,
           ),
           const SizedBox(height: 2),
         ],
@@ -80,54 +96,71 @@ class BrowseControls extends StatelessWidget {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final scaler = MediaQuery.textScalerOf(context);
-            final iconOnly = width < 260 + scaler.scale(13) * 5;
-            final tabWidth = width >= 356 ? 48.0 : 44.0;
+            final iconOnly =
+                trailing == null &&
+                width <
+                    5 * (scaler.scale(14) * 2 + 9) +
+                        35 +
+                        scaler.scale(13) * 5;
+            final height = showSearch ? 46.0 : 42.0;
             Widget tab(String label, bool active, VoidCallback? onTap) =>
-                Semantics(
-                  selected: active,
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: active
-                          ? colors.primary
-                          : colors.onSurfaceVariant,
-                      minimumSize: Size(tabWidth, showSearch ? 44 : 40),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                    ),
-                    onPressed: onTap ?? () {},
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(height: showSearch ? 4 : 2),
-                        Text(
-                          label,
-                          style: TextStyle(
-                            fontWeight: active
-                                ? FontWeight.w800
-                                : FontWeight.w500,
-                            fontSize: 14,
+                Flexible(
+                  child: Semantics(
+                    selected: active,
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 7.2),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: onTap ?? () {},
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: active
+                                      ? colors.primary
+                                      : colors.onSurfaceVariant,
+                                  fontWeight: active
+                                      ? FontWeight.w800
+                                      : FontWeight.w500,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 5),
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          width: active ? 18 : 0,
-                          height: 3,
-                          decoration: BoxDecoration(
-                            color: colors.primary,
-                            borderRadius: BorderRadius.circular(4),
+                          Positioned(
+                            bottom: 2,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              width: active ? 18 : 0,
+                              height: 3,
+                              decoration: BoxDecoration(
+                                color: colors.primary,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 );
-            return Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
+            return SizedBox(
+              height: height,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (final option in quickTypes.entries)
                           tab(
@@ -135,26 +168,34 @@ class BrowseControls extends StatelessWidget {
                             option.key == type,
                             () => select(option.key),
                           ),
-                        Container(
-                          width: 1,
-                          height: 14,
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          color: colors.outlineVariant,
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2.4),
+                          child: Center(
+                            child: Container(
+                              width: 1,
+                              height: 14,
+                              color: colors.outlineVariant,
+                            ),
+                          ),
                         ),
                         tab('订阅', subscriptions, openSubscriptions),
                       ],
                     ),
                   ),
-                ),
-                BrowseSortDropdown(
-                  options: sortOptions,
-                  index: sortIndex,
-                  shortLabel: shortLabel,
-                  iconOnly: iconOnly,
-                  compact: !showSearch,
-                  onSelected: changeSort,
-                ),
-              ],
+                  Center(
+                    child:
+                        trailing ??
+                        BrowseSortDropdown(
+                          options: sortOptions,
+                          index: sortIndex,
+                          shortLabel: shortLabel,
+                          iconOnly: iconOnly,
+                          compact: !showSearch,
+                          onSelected: changeSort,
+                        ),
+                  ),
+                ],
+              ),
             );
           },
         ),
@@ -172,15 +213,27 @@ class BrowseSearch extends StatelessWidget {
     required this.adjust,
     this.compact = false,
     this.subscriptions = false,
+    this.searchMode = WorkshopSearchMode.name,
+    this.onSearchModeChanged,
+    this.disabledSearchModes = const {},
+    this.onDisabledSearchModeTap,
   });
   final TextEditingController search;
   final VoidCallback submit, adjust;
   final bool compact, subscriptions;
+  final WorkshopSearchMode searchMode;
+  final ValueChanged<WorkshopSearchMode>? onSearchModeChanged;
+  final Set<WorkshopSearchMode> disabledSearchModes;
+  final ValueChanged<WorkshopSearchMode>? onDisabledSearchModeTap;
+
   @override
   Widget build(BuildContext context) {
     final side = compact ? 34.0 : 40.0;
     final iconBox = BoxConstraints.tightFor(width: side + 4, height: side);
     final font = compact ? 13.0 : 14.0;
+    final colors = Theme.of(context).colorScheme;
+    final showModeSwitch = !subscriptions && onSearchModeChanged != null;
+    final hint = subscriptions ? '搜索我的订阅' : searchMode.hint;
     return Row(
       children: [
         Expanded(
@@ -189,6 +242,7 @@ class BrowseSearch extends StatelessWidget {
             builder: (context, editing, _) => TextField(
               style: TextStyle(fontSize: font),
               controller: search,
+              keyboardType: TextInputType.text,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => submit(),
               decoration: InputDecoration(
@@ -197,23 +251,79 @@ class BrowseSearch extends StatelessWidget {
                   horizontal: 10,
                   vertical: compact ? 5 : 7,
                 ),
-                hintText: subscriptions ? '搜索我的订阅' : '搜索创意工坊',
+                hintText: hint,
                 hintStyle: TextStyle(
                   fontSize: font,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  color: colors.onSurfaceVariant,
                 ),
-                prefixIconConstraints: iconBox,
-                suffixIconConstraints: iconBox,
-                prefixIcon: IconButton(
-                  padding: EdgeInsets.zero,
-                  icon: Icon(Icons.search_rounded, size: compact ? 18 : 20),
-                  tooltip: '搜索',
-                  onPressed: submit,
+                prefixIconConstraints: showModeSwitch
+                    ? BoxConstraints(minWidth: compact ? 64 : 72, maxHeight: side)
+                    : iconBox,
+                suffixIconConstraints: BoxConstraints(
+                  minWidth: side,
+                  maxHeight: side,
                 ),
-                suffixIcon: editing.text.isEmpty
+                prefixIcon: showModeSwitch
+                    ? SearchModeDropdown(
+                        compact: compact,
+                        searchMode: searchMode,
+                        disabledSearchModes: disabledSearchModes,
+                        onChanged: onSearchModeChanged!,
+                        onDisabledTap: onDisabledSearchModeTap,
+                      )
+                    : IconButton(
+                        padding: EdgeInsets.zero,
+                        icon: Icon(Icons.search_rounded, size: compact ? 18 : 20),
+                        tooltip: '搜索',
+                        onPressed: submit,
+                      ),
+                suffixIcon: showModeSwitch
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (editing.text.isNotEmpty)
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: Size(side - 6, side),
+                                fixedSize: Size(side - 6, side),
+                              ),
+                              tooltip: '清除搜索',
+                              onPressed: () {
+                                search.clear();
+                                submit();
+                              },
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            visualDensity: VisualDensity.compact,
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              minimumSize: Size(side - 4, side),
+                              fixedSize: Size(side - 4, side),
+                            ),
+                            icon: Icon(
+                              Icons.search_rounded,
+                              size: compact ? 18 : 20,
+                            ),
+                            tooltip: '搜索',
+                            onPressed: submit,
+                          ),
+                        ],
+                      )
+                    : editing.text.isEmpty
                     ? null
                     : IconButton(
                         padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: Size(side, side),
+                          fixedSize: Size(side, side),
+                        ),
                         tooltip: '清除搜索',
                         onPressed: () {
                           search.clear();

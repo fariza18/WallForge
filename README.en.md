@@ -32,6 +32,15 @@
 5. Respect restrictions expressly set by creators.
 6. Provide a copyright contact and respond promptly to reasonable complaints.
 
+## Supported Wallpaper Types
+
+| Type | Support Status | Notes & Limitations |
+| --- | --- | --- |
+| **Video** | Native playback & live wallpaper in WallForge | Built-in fullscreen player and unified live wallpaper service with rotation, cropping, and separate home/lock screens (on supported Android 14+ devices). |
+| **Web** | Native isolated WebView rendering in WallForge | Offline by default with file access, cookies, and persistent storage disabled; supports opt-in HTTPS 443 access, tap interaction, gyro parallax, simulated audio spectrum, and media-session bridge. |
+| **Scene** | **Download & `.mpkg` conversion only (not rendered in WallForge)** | Converts standard `scene.pkg` items to `.mpkg` for import into the **official Android Wallpaper Engine app**. Due to mobile engine and desktop shader/effect differences, complex desktop scenes have limited compatibility and full visual parity is not guaranteed. |
+| **Application** | Not supported | Windows executables (`.exe`) are excluded and never run. |
+
 ## Features
 
 - **Workshop Browsing & Filtering**: Choose infinite scrolling or pages. Search and filter by type, age rating, resolution, genre, and mobile compatibility. Choose 2–4 columns in portrait or 2–6 in landscape.
@@ -41,13 +50,13 @@
 - **Local Library**: Swipe between categories. Active video and web wallpapers appear first in their categories with a green check mark.
 - **Video Live Wallpapers**: Built-in fullscreen player with decoder switching and brightness/volume/seek swipe gestures, plus an immersive frameless preview (tap rotate for 90° clockwise cycling, drag rotate for joystick 4-way orientation, drag-to-crop framing) applied through a single unified live wallpaper service.
 - **Web Live Wallpapers**: Runs inside an isolated WebView with file access, cookies, and persistent DOM storage disabled; defaults to `30 fps` / `75%` scale with system power-save mode linkage, offline by default with per-item opt-in HTTPS 443 network policy (trusted domains or unrestricted HTTPS), per-item mute (HTML media + Web Audio routing), gyroscope parallax with adjustable sensitivity, simulated audio spectrum data (no microphone permission; not real-time system audio capture), media-session bridge (requires user-granted Android Notification Access), and localized user properties.
-- **Tap Interaction**: Opt in per web wallpaper. Switch between framing and interaction in preview. Home screen taps require launcher and wallpaper support. Lock screen taps are ignored.
+- **Tap Interaction**: Opt in per web wallpaper. When enabled, tapping in preview interacts directly while dragging and pinching still adjust framing. Home screen taps require launcher and wallpaper support. Lock screen taps are ignored.
 - **Scene Wallpapers**: Convert standard `scene.pkg` items to `.mpkg` on your phone and send them directly to the official Wallpaper Engine Android app for import. You can also export a personal copy.
 - **Privacy & Security**: Steam passwords and auth codes are never stored; account name and refresh token are encrypted with Android Keystore AES-GCM with system backup disabled. Public builds ship with no-op privacy stubs and export sanitized logs only.
 
 ## Download & Install
 
-1. Download the ARM64 APK (`WallForge-v0.1.3-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
+1. Download the ARM64 APK (`WallForge-v0.1.4-arm64-v8a.apk`) from [GitHub Releases](https://github.com/feiniaonn/WallForge/releases) and verify it against `SHA256SUMS.txt`.
 2. Requires **Android 9.0 (API 28)+** on **ARM64 (`arm64-v8a`)**.
 3. Sign in with a Steam account that owns *Wallpaper Engine*. Apply video or web wallpapers using the **轻幕壁纸** system entry. For scenes, tap **导入到 Wallpaper Engine**. If your version of the official app does not support direct import, export the `.mpkg` and import it manually.
 

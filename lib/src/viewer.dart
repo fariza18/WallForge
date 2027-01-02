@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'cover.dart';
+import 'author_works_page.dart';
 import 'downloads.dart';
+import 'favorite_button.dart';
 import 'filters.dart';
 import 'library_page.dart';
 export 'library_page.dart' show LibraryPage;
@@ -13,9 +15,11 @@ import 'movie_page.dart';
 import 'theme.dart';
 import 'scene_wallpaper_sheet.dart';
 import 'subscription_button.dart';
+import 'workshop_rating_summary.dart';
 import 'video_cover.dart';
 import 'web_wallpaper_sheet.dart';
 import 'models/workshop_item.dart';
+import 'models/workshop_rating.dart';
 import 'services/workshop_repository.dart';
 import 'services/bridge.dart';
 
@@ -59,8 +63,10 @@ class Details extends StatefulWidget {
 
 class _DetailsState extends State<Details> {
   final token = CancelToken();
-  late WorkshopItem item = widget.item;
+  WorkshopItem? remoteItem;
+  WorkshopItem get item => remoteItem ?? widget.item;
   late final description = widget.repo.description(item.id, token);
+  late final rating = widget.repo.rating(item.id, token);
   late final author =
       item.creator == item.creatorId && item.creatorId.isNotEmpty
       ? widget.repo.author(item.creatorId)
@@ -81,7 +87,16 @@ class _DetailsState extends State<Details> {
   Future<void> loadMetadata() async {
     try {
       final remote = await widget.repo.lookupItem(item.id, token);
-      if (mounted && remote != null) setState(() => item = remote);
+      if (mounted && remote != null) {
+        setState(() => remoteItem = remote);
+        try {
+          if ((await localFavorites()).contains(remote.id)) {
+            cacheFavoriteItem(remote);
+          }
+        } on Exception {
+          // A metadata refresh must not block the local details page.
+        }
+      }
     } on Exception {
       // 本地作品下架或断网时，保留手机上的封面、标题和管理入口。
     }
@@ -136,7 +151,16 @@ class _DetailsState extends State<Details> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('作品详情'), centerTitle: true),
+      appBar: AppBar(
+        title: const Text('作品详情'),
+        centerTitle: true,
+        actions: [
+          FavoriteButton(
+            item.id,
+            item: widget.managed == null ? item : remoteItem,
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 6, 18, 26),
         children: [
@@ -245,10 +269,67 @@ class _DetailsState extends State<Details> {
                 Expanded(
                   child: FutureBuilder<String?>(
                     future: author,
-                    builder: (context, result) => SelectableText(
-                      result.data ?? item.creator,
-                      style: TextStyle(color: colors.onSurfaceVariant),
-                    ),
+                    builder: (context, result) {
+                      final numericCreator = RegExp(
+                        r'^\d+$',
+                      ).hasMatch(item.creator);
+                      if (author != null &&
+                          result.connectionState == ConnectionState.waiting &&
+                          numericCreator) {
+                        return const SizedBox(height: 20);
+                      }
+                      final resolvedName = result.data?.trim();
+                      final name = resolvedName?.isNotEmpty == true
+                          ? resolvedName!
+                          : numericCreator
+                          ? '作者'
+                          : item.creator;
+                      final canOpen = item.creatorId.isNotEmpty;
+                      return InkWell(
+                        onTap: canOpen
+                            ? () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => AuthorWorksPage(
+                                    authorId: item.creatorId,
+                                    authorName: name,
+                                    repo: widget.repo,
+                                    openItem: (work) => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            Details(work, widget.repo),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: canOpen
+                                      ? colors.primary
+                                      : colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            if (canOpen)
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: colors.primary,
+                              ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -282,6 +363,12 @@ class _DetailsState extends State<Details> {
                     ),
                   ),
             ],
+          ),
+          FutureBuilder<WorkshopRating?>(
+            future: rating,
+            builder: (context, result) => result.data == null
+                ? const SizedBox.shrink()
+                : WorkshopRatingSummary(result.data!),
           ),
           const Divider(height: 34),
           FutureBuilder(

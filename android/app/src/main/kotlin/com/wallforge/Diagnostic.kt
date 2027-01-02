@@ -47,7 +47,7 @@ internal enum class Event(val area: String, val title: String, val dart: String?
     EDGE_SELECTED("下载", "数据块试传通过，切换接入地址"),
     CONNECTIONS("下载", "下载连接"), PREFERRED("下载", "复用近期优选节点"),
     CACHE_REPLY("下载", "缓存直接响应"), CACHE_HANDOFF("下载", "缓存转向已知边缘节点"),
-    REDIRECT_FORMAT("下载", "缓存转发路径或参数不匹配"), REDIRECT_HOST("下载", "缓存转发目标不匹配或缺失"),
+    REDIRECT_FORMAT("下载", "缓存转发路径或参数不匹配"), REDIRECT_HOST("下载", "HTTP 缓存转发已拒绝"),
     CANCEL_REQUEST("下载", "请求取消"), READ_STOPPED("下载", "已停止读写"), CLEANUP("下载", "删除下载进度"),
     CDN_FAILURE("下载", "节点失败"), CDN_OK("下载", "节点可用"), CDN_RECOVERY("下载", "节点恢复传输"),
     CDN_COMPLETE("下载", "文件校验通过"), PROGRESS("下载", "传输"), STALL("下载", "未收到新数据"),
@@ -56,7 +56,8 @@ internal enum class Event(val area: String, val title: String, val dart: String?
     DONE("下载", "已完成"), FAILED("下载", "任务失败"), CANCELLED("下载", "已取消"),
     STOP("下载", "下载服务停止"), ENQUEUE("下载", "提交任务"),
     LIBRARY("本地", "读取本地库"), DELETE("本地", "删除作品"), SAVE_COVER("本地", "保存封面"),
-    FOLDER("本地", "读取下载位置"), CHOOSE_FOLDER("本地", "设置下载位置"), RESET_FOLDER("本地", "恢复默认位置"),
+    FOLDER("本地", "读取下载位置"), DOWNLOAD_SCAN("本地", "扫描下载目录"),
+    CHOOSE_FOLDER("本地", "设置下载位置"), RESET_FOLDER("本地", "恢复默认位置"),
     WALLPAPER_SET("壁纸", "设置视频壁纸"), WALLPAPER_FAILED("壁纸", "视频壁纸不可用"),
     WALLPAPER_PICKER("壁纸", "打开系统壁纸选择页"),
     WALLPAPER_FALLBACK("壁纸", "回退到系统动态壁纸列表"),
@@ -126,6 +127,18 @@ internal enum class Network(val label: String) {
     DEFAULT("系统默认网络"), VPN("系统 VPN"), WIFI("Wi-Fi"), MOBILE("移动网络"), OFFLINE("无默认网络"),
 }
 
+internal enum class TextureRejection(val label: String) {
+    HEADER("容器头不支持"),
+    CONTAINER("纹理块版本不支持"),
+    FORMAT("像素格式不支持"),
+    IMAGE_FORMAT("图片编码不支持"),
+    MIP_LIMIT("贴图尺寸超限"),
+    FRAMES("动画帧表不支持"),
+    COMPRESSION("压缩方式不支持"),
+    PAYLOAD("数据校验不符"),
+    MEMORY("内存不足"),
+}
+
 internal data class NodeLabel(val secure: Boolean, val number: Int) {
     override fun toString() = (if (secure) "HTTPS-" else "HTTP-") + number
 }
@@ -142,12 +155,18 @@ internal data class Diagnostic(
     val cache: Int? = null, val backup: Int? = null, val page: Int? = null, val importance: Int? = null,
     val assignments: Map<NodeLabel, Int> = emptyMap(),
     val steamResult: EResult? = null,
+    val textureReason: TextureRejection? = null,
+    val textureFormat: Int? = null,
+    val textureImageFormat: Int? = null,
 ) {
     fun text() = listOfNotNull(
         task?.let { "#$it" }, event.title, stage?.label, page?.let { "第 $it 页" },
         cache?.let { "缓存 $it" }, importance?.let { "重要性 $it" },
         node?.let { if (event == Event.PROGRESS || event == Event.STALL) "最近 $it" else it }, network?.label,
         fault?.label,
+        textureReason?.label,
+        textureFormat?.let { "格式 $it" },
+        textureImageFormat?.let { "编码 $it" },
         status?.let { if (event == Event.CLOSE) "WS $it" else "HTTP $it" },
         steamResult?.let { "Steam ${it.code()}" },
         workers?.let { "并发 $it 块" }, count?.let { when (event) {

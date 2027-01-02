@@ -71,9 +71,16 @@ internal class ConnectionStats {
 
 private val localHosts = setOf("dl.steam.clngaa.com", "st.dl.eccdnx.com", "xz.pphimalayanrt.com")
 internal const val backupHost = "fastly.cdn.steampipe.steamcontent.com"
-private const val redirectHost = "files.steam.nsclouds.cn"
 private const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
 private val chunkPath = Regex("/depot/$APP_ID/chunk/[0-9a-fA-F]{40}")
+private val safeRedirectQueryName = Regex("[A-Za-z0-9._-]{1,48}")
+
+internal fun cacheRedirectDetails(source: HttpUrl, location: String?, status: Int): String {
+    val target = location?.let(source::resolve)
+    val queryNames = target?.queryParameterNames.orEmpty()
+        .filter(safeRedirectQueryName::matches).take(12).joinToString(",")
+    return "缓存拒绝转发 源=${source.host} 目标=${target?.host ?: "无法解析"} HTTP=$status 查询参数名=[$queryNames]"
+}
 
 internal class EdgeRefused : IOException()
 internal class VideoBlock(val raw: ByteArray, val offset: Long) {
@@ -92,7 +99,9 @@ private class SignedBlock(val url: HttpUrl, val expiresAt: Long)
 internal suspend fun OkHttpClient.readVideoBlock(server: Server, chunk: ChunkData, grant: NodeGrant?, block: VideoBlock) {
     val raw = block.raw
     val secure = server.protocol == Server.ConnectionProtocol.HTTPS
-    if (grant != null && grant.host != server.host || !secure && !server.localCache()) throw InvalidNodeGrant()
+    if (grant != null && grant.host != server.host || !secure && (!server.localCache() || grant == null)) {
+        throw InvalidNodeGrant()
+    }
     if (raw.size != chunk.compressedLength || raw.size !in 1..MAX_RESPONSE_BYTES || chunk.chunkID?.size != 20) {
         throw InvalidContentBlock()
     }
@@ -136,25 +145,9 @@ private fun allowedChunkUrl(request: Request): Boolean {
     val url = request.url
     if (url.scheme != "http" || url.port != 80 || url.host !in localHosts || url.username.isNotEmpty() ||
         url.password.isNotEmpty() || url.fragment != null || !chunkPath.matches(url.encodedPath)) return false
-    val signed = request.tag(SignedBlock::class.java) ?: return url.encodedQuery == null
+    val signed = request.tag(SignedBlock::class.java) ?: return false
     if (signed.expiresAt <= System.currentTimeMillis()) throw InvalidNodeGrant()
     return signed.url == url
-}
-
-// Steam's local cache sometimes hands off a block to a short-lived URL on its delivery host.
-private fun redirectedBlock(source: HttpUrl, location: String?): HttpUrl? {
-    val target = location?.let(source::resolve) ?: return null
-    if (target.host != redirectHost || !target.encodedPath.equals(source.encodedPath, ignoreCase = true) ||
-        target.username.isNotEmpty() || target.password.isNotEmpty() || target.fragment != null ||
-        target.port != HttpUrl.defaultPort(target.scheme)) return null
-    if (source.encodedQuery != null && source.host != "dl.steam.clngaa.com") return null
-    if (target.encodedQuery == source.encodedQuery) return target
-    // A cache may instead issue a separate, short-lived delivery URL for this block.
-    if (target.encodedQuery == null) return null
-    if (target.querySize != 2 ||
-        target.queryParameter("t")?.matches(Regex("[0-9]{10}")) != true ||
-        target.queryParameter("k")?.matches(Regex("[0-9a-fA-F]{32}")) != true) return null
-    return target
 }
 
 internal fun cdnSteamClient(http: OkHttpClient) = SteamClient(SteamConfiguration.create { it.withHttpClient(http) })
@@ -165,6 +158,7 @@ internal fun contentHttp(video: Boolean, candidates: Int = 1,
     trace: (Diagnostic) -> Unit = {}): OkHttpClient {
     val callLimit = if (video) 60_000L else minOf(10_000L, MANIFEST_BUDGET_MS / candidates.coerceAtLeast(1))
     val logged = ConcurrentHashMap.newKeySet<Triple<String, Event, Int>>()
+    val loggedRejects = ConcurrentHashMap.newKeySet<String>()
     return OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
         .apply {
             if (details != null) eventListenerFactory { details.listener(it) }
@@ -201,7 +195,7 @@ internal fun contentHttp(video: Boolean, candidates: Int = 1,
                 request.url.newBuilder().encodedPath(request.url.encodedPath.lowercase()).build()
             ).build()
             val started = System.nanoTime()
-            var response = chain.proceed(outgoing)
+            val response = chain.proceed(outgoing)
             fun logCache(event: Event, code: Int, fault: Fault? = null) {
                 if (logged.add(Triple(request.url.host, event, code))) {
                     trace(Diagnostic(event, fault, cache = localHosts.indexOf(request.url.host) + 1,
@@ -209,23 +203,38 @@ internal fun contentHttp(video: Boolean, candidates: Int = 1,
                 }
             }
             if (!request.isHttps && response.code in listOf(301, 302, 307, 308)) {
-                val location = response.header("Location")
-                val target = redirectedBlock(outgoing.url, location)
-                if (target != null) {
-                    logCache(Event.CACHE_HANDOFF, response.code)
-                    response.close()
-                    response = chain.proceed(Request.Builder().url(target).build())
-                    logCache(Event.REDIRECT, response.code, Fault.HTTP.takeUnless { response.isSuccessful })
-                    if (response.code == 403) {
-                        response.close()
-                        throw EdgeRefused()
+                // 缓存的授权只属于原主机，由调度器换节点重试同一块。
+                logCache(Event.REDIRECT_HOST, response.code, Fault.INVALID)
+                if (loggedRejects.add("redirect|${outgoing.url.host}|${response.code}")) {
+                    details?.log("缓存拒绝转发 HTTP=${response.code}，改用其他节点")
+                    if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                        PrivacyLog.debug(
+                            "下载缓存拒绝转发",
+                            cacheRedirectDetails(outgoing.url, response.header("Location"), response.code),
+                            failed = true,
+                        )
                     }
-                } else {
-                    val sameHost = location?.let(outgoing.url::resolve)?.host == redirectHost
-                    logCache(if (sameHost) Event.REDIRECT_FORMAT else Event.REDIRECT_HOST, response.code, Fault.INVALID)
                 }
             } else if (!request.isHttps) {
                 logCache(Event.CACHE_REPLY, response.code, Fault.HTTP.takeUnless { response.isSuccessful })
+                if (!response.isSuccessful && (details != null || BuildConfig.PRIVATE_DIAGNOSTICS) &&
+                    loggedRejects.add("reply|${outgoing.url.host}|${response.code}")) {
+                    val safeHeader = Regex("[a-zA-Z0-9._/-]{1,48}")
+                    val serverHeader = response.header("Server")?.trim()?.takeIf { safeHeader.matches(it) } ?: "无"
+                    val blockReason = response.header("X-Block-Reason")?.trim()?.takeIf { safeHeader.matches(it) } ?: "无"
+                    details?.log(
+                        "缓存异常响应 源=${EndpointNames.host(outgoing.url.host)} HTTP=${response.code} " +
+                            "Server=$serverHeader 拒绝原因=$blockReason",
+                    )
+                    if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                        PrivacyLog.debug(
+                            "下载缓存异常",
+                            "缓存异常响应 源=${outgoing.url.host} HTTP=${response.code} " +
+                                "Server=$serverHeader 拒绝原因=$blockReason",
+                            failed = true,
+                        )
+                    }
+                }
             }
             if (!response.isSuccessful) response.close() else {
                 // Keep executeAsync cancellable until the body is consumed, including a stalled last byte.
@@ -275,18 +284,29 @@ internal fun Server.localCache() = protocol == Server.ConnectionProtocol.HTTP &&
 
 private fun Server.isBackup() = host == backupHost || vHost == backupHost
 
-internal fun contentRoutes(servers: List<Server>, nearby: List<Server>? = emptyList()): ContentRoutes {
+internal fun contentRoutes(
+    servers: List<Server>, nearby: List<Server>? = emptyList(), onNewNetwork: Boolean = false,
+): ContentRoutes {
     val (listedBackup, primary) = servers.filter {
         it.eligible() && it.protocol == Server.ConnectionProtocol.HTTPS
     }.partition { it.isBackup() }
-    val extra = nearby.orEmpty().filter { candidate ->
-        candidate.eligible() && candidate.protocol == Server.ConnectionProtocol.HTTPS && !candidate.isBackup() &&
-            servers.none { it.host == candidate.host || it.vHost == candidate.host }
+    val extra = nearby.orEmpty().mapNotNull { candidate ->
+        if (!candidate.eligible() || candidate.protocol != Server.ConnectionProtocol.HTTPS ||
+            candidate.isBackup()) return@mapNotNull null
+        val original = servers.firstOrNull { it.host == candidate.host || it.vHost == candidate.host }
+        when {
+            original == null -> candidate
+            onNewNetwork && original in primary && original.vHost == candidate.vHost -> original
+            else -> null
+        }
     }
-    val secure = (primary + extra).distinctBy { it.vHost }.take(6)
-    val local = servers.filter { it.localCache() }.ifEmpty {
-        nearby.orEmpty().filter { cache -> cache.localCache() && servers.none { it.host == cache.host || it.vHost == cache.host } }
-    }.distinctBy { it.host }
+    val initial = primary.distinctBy { it.vHost }.take(6)
+    // 原网络已占满六个名额时仍让新网络的就近节点参与竞速。
+    val limit = if (onNewNetwork) maxOf(6, initial.size + 2) else 6
+    val secure = (initial + extra).distinctBy { it.vHost }.take(limit)
+    val local = (servers.filter { it.localCache() } + nearby.orEmpty().filter { cache ->
+        cache.localCache() && servers.none { it.host == cache.host || it.vHost == cache.host }
+    }).distinctBy { it.host }
     val backup = if (servers.any { it.isBackup() }) listedBackup.take(1)
         else listOf(Server.fromHostAndPort(backupHost, 443))
     return ContentRoutes(secure, local, backup)
@@ -304,7 +324,7 @@ internal suspend fun nearbyCaches(http: OkHttpClient, trace: (Diagnostic) -> Uni
         client.newCall(request).executeAsync().use { response ->
             if (!response.isSuccessful) {
                 trace(Diagnostic(Event.CDN_DIRECTORY, Fault.HTTP, status = response.code))
-                return emptyList()
+                return if (retryableCdnStatus(response.code)) null else emptyList()
             }
             val servers = JSONObject(response.body.string()).getJSONObject("response").getJSONArray("servers")
             (0 until servers.length()).mapNotNull { i ->
@@ -321,12 +341,22 @@ internal suspend fun nearbyCaches(http: OkHttpClient, trace: (Diagnostic) -> Uni
                         host.matches(Regex("[a-z0-9.-]+\\.steamcontent\\.com")) -> Server.fromHostAndPort(host, 443)
                     else -> null
                 }
-            }.also { list -> trace(Diagnostic(Event.CDN_DIRECTORY, http = list.count { it.port == 80 },
-                https = list.count { it.port == 443 })) }
+            }.also { list ->
+                trace(Diagnostic(Event.CDN_DIRECTORY, http = list.count { it.port == 80 },
+                    https = list.count { it.port == 443 }))
+                if (BuildConfig.PRIVATE_DIAGNOSTICS) {
+                    val sample = list.take(8).joinToString(",") { "${it.host.orEmpty()}:${it.port}" }
+                    PrivacyLog.debug("补查节点目录", "http=${list.count { it.port == 80 }} https=${list.count { it.port == 443 }} sample=[$sample]")
+                }
+            }
         }
     } catch (_: InterruptedIOException) {
         currentCoroutineContext().ensureActive()
         trace(Diagnostic(Event.CDN_DIRECTORY, Fault.TIMEOUT))
+        null
+    } catch (e: IOException) {
+        currentCoroutineContext().ensureActive()
+        trace(Diagnostic(Event.CDN_DIRECTORY, Fault.of(e)))
         null
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()

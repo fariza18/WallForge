@@ -73,10 +73,11 @@ class WebWallpaperPreviewActivity : Activity() {
         layout.addView(surface, FrameLayout.LayoutParams(-1, -1))
         controls = WebWallpaperPreviewControls(this, layout, { config }, ::changeConfig,
             close = { finish() }, apply = ::applyWallpaper)
-        if (savedInstanceState?.getBoolean("interactive") == true) controls?.selectMode(true)
         surface.setOnTouchListener(WebWallpaperPreviewGestures(this, { config }, ::changeConfig,
-            interacting = { renderer?.setInteraction(it) },
-            interactive = { controls?.interactive == true },
+            interacting = {
+                renderer?.setInteraction(it)
+                controls?.setAdjusting(it)
+            },
             webTap = { x, y -> if (resumed && !applying) renderer?.tap(x, y) },
             tapped = { controls?.tapCanvas() }))
         setContentView(layout)
@@ -101,7 +102,6 @@ class WebWallpaperPreviewActivity : Activity() {
         if (this::config.isInitialized) outState.putBundle("draft", draftBundle())
         outState.putBoolean("awaitingPicker", awaitingPicker)
         outState.putBoolean("applied", applied)
-        outState.putBoolean("interactive", controls?.interactive == true)
         wallpaperPicker.save(outState)
         super.onSaveInstanceState(outState)
     }

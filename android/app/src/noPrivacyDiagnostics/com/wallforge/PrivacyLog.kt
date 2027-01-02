@@ -52,6 +52,10 @@ internal data class WebSnapshotMetrics(
 )
 
 internal object PrivacyLog {
+    fun init(context: Context) = Unit
+    @Suppress("UNUSED_PARAMETER")
+    fun scrubSecretText(input: String): String = ""
+    fun debug(event: String, detail: String, failed: Boolean = false) = Unit
     fun surface(context: Context, kind: String, event: String, width: Int = 0, height: Int = 0) = Unit
     fun visible(context: Context, kind: String, value: Boolean) = Unit
     fun mode(context: Context, old: String, next: String) = Unit
@@ -75,8 +79,15 @@ internal object PrivacyLog {
         entryUrl: String,
         line: Int,
     ) = SafeWebConsoleError(WebConsoleCategory.UNKNOWN, WebConsoleSource.OTHER, 0, 0)
-    fun webConsole(context: Context, id: String, title: String, error: SafeWebConsoleError) = Unit
-    fun webNavigation(context: Context, id: String, title: String) = Unit
+    fun webConsole(
+        context: Context,
+        id: String,
+        title: String,
+        error: SafeWebConsoleError,
+        rawMessage: String = "",
+        rawSource: String = "",
+    ) = Unit
+    fun webNavigation(context: Context, id: String, title: String, url: String = "") = Unit
     fun webResource(
         context: Context,
         id: String,
@@ -84,6 +95,7 @@ internal object PrivacyLog {
         kind: WebResourceKind,
         method: String,
         reason: String,
+        url: String = "",
     ) = Unit
     fun webPageFinished(context: Context, id: String, title: String) = Unit
     fun webRenderGone(context: Context, id: String, title: String, crashed: Boolean) = Unit

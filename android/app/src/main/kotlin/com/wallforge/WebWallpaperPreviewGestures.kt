@@ -12,13 +12,12 @@ internal class WebWallpaperPreviewGestures(
     private val current: () -> WebWallpaperConfig,
     private val changed: (WebWallpaperConfig) -> Unit,
     private val interacting: (Boolean) -> Unit,
-    private val interactive: () -> Boolean,
     private val webTap: (Float, Float) -> Unit,
     private val tapped: () -> Unit,
 ) : View.OnTouchListener {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val taps = WebWallpaperTap(slop, ViewConfiguration.getLongPressTimeout())
-    private var startedInteractive = false
+    private var startedTapEnabled = false
     private var lastX = 0.0
     private var lastY = 0.0
     private var startX = 0.0
@@ -40,15 +39,12 @@ internal class WebWallpaperPreviewGestures(
     })
 
     override fun onTouch(view: View, event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) startedInteractive = interactive()
-        if (startedInteractive) {
-            if (taps.touch(event) && interactive()) webTap(event.x, event.y)
-            return true
-        }
         surface = view
         scale.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                startedTapEnabled = current().tapEnabled
+                if (startedTapEnabled) taps.touch(event)
                 startX = event.x.toDouble()
                 startY = event.y.toDouble()
                 lastX = startX
@@ -58,6 +54,7 @@ internal class WebWallpaperPreviewGestures(
                 interacting(true)
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                if (startedTapEnabled) taps.touch(event)
                 moved = true
                 multiTouch = true
                 val index = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
@@ -65,6 +62,7 @@ internal class WebWallpaperPreviewGestures(
                 lastY = event.getY(index).toDouble()
             }
             MotionEvent.ACTION_MOVE -> {
+                if (startedTapEnabled) taps.touch(event)
                 val x = event.x.toDouble()
                 val y = event.y.toDouble()
                 if (!moved && hypot(x - startX, y - startY) > slop) moved = true
@@ -78,12 +76,31 @@ internal class WebWallpaperPreviewGestures(
                 lastY = y
             }
             MotionEvent.ACTION_UP -> {
+                val isTap = if (startedTapEnabled) taps.touch(event) else !moved && !multiTouch
                 interacting(false)
-                if (!moved && !interactive()) { view.performClick(); tapped() }
+                when (webWallpaperPreviewTapAction(startedTapEnabled && current().tapEnabled, isTap)) {
+                    WebWallpaperPreviewTapAction.WEB -> webTap(event.x, event.y)
+                    WebWallpaperPreviewTapAction.CONTROLS -> { view.performClick(); tapped() }
+                    WebWallpaperPreviewTapAction.NONE -> Unit
+                }
                 multiTouch = false
+                startedTapEnabled = false
             }
-            MotionEvent.ACTION_CANCEL -> { interacting(false); multiTouch = false }
+            MotionEvent.ACTION_CANCEL -> {
+                if (startedTapEnabled) taps.touch(event)
+                interacting(false)
+                multiTouch = false
+                startedTapEnabled = false
+            }
         }
         return true
     }
+}
+
+internal enum class WebWallpaperPreviewTapAction { NONE, WEB, CONTROLS }
+
+internal fun webWallpaperPreviewTapAction(tapEnabled: Boolean, tapped: Boolean) = when {
+    !tapped -> WebWallpaperPreviewTapAction.NONE
+    tapEnabled -> WebWallpaperPreviewTapAction.WEB
+    else -> WebWallpaperPreviewTapAction.CONTROLS
 }

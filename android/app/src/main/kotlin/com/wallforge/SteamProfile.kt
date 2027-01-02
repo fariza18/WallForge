@@ -33,6 +33,21 @@ internal fun requireWallpaperEngineOwned(ownership: String?) {
     }
 }
 
+internal fun verifiedWallpaperOwnership(
+    profile: Map<*, *>?,
+    steamId: String?,
+    remembered: Boolean,
+    online: Boolean,
+    profileLoading: Boolean,
+): String? {
+    val account = (profile?.get("steamId") as? String)?.takeIf(String::isNotBlank) ?: return null
+    val ownership = profile["ownership"] as? String ?: return null
+    if (!online) return ownership.takeIf { remembered && it in setOf("owned", "notOwned") }
+    if (account != steamId) return null
+    if (ownership == "notOwned" || (ownership == "owned" && remembered)) return ownership
+    return ownership.takeUnless { profileLoading }
+}
+
 private suspend fun <T> profileQuery(timeout: Long = 12000, block: suspend () -> T): T? = try {
     withTimeoutOrNull(timeout) { block() }
 } catch (_: Exception) {
@@ -54,7 +69,9 @@ internal suspend fun SteamSession.workshopAuthors(ids: Set<Long>): Map<String, S
     }.orEmpty()
 }
 
-internal suspend fun SteamSession.readProfile(): Map<String, String> = coroutineScope {
+internal suspend fun SteamSession.readProfile(
+    onOwnershipRevoked: suspend (String) -> Unit,
+): Map<String, String> = coroutineScope {
     val id = client.steamID?.convertToUInt64() ?: return@coroutineScope emptyMap()
     val player = profileQuery { client.getHandler<SteamUnifiedMessages>()!!.createService<Player>() }
         ?: return@coroutineScope emptyMap()
@@ -71,6 +88,7 @@ internal suspend fun SteamSession.readProfile(): Map<String, String> = coroutine
         val response = player.getOwnedGames(request).await()
         wallpaperOwnership(response.result, response.body.build())
     }
+    if (ownership == "notOwned") onOwnershipRevoked(id.toString())
     details.await().orEmpty() + mapOf(
         "steamId" to id.toString(),
         "ownership" to (ownership ?: "unknown"),

@@ -11,7 +11,11 @@ import 'cover.dart';
 Iterable<Map> downloads(Map state) =>
     (state['downloads'] as List? ?? const []).whereType<Map>();
 
-bool canDownload(Map state) => state['auth'] == 'ready';
+bool canDownload(Map state) =>
+    state['auth'] == 'ready' ||
+    (state['remembered'] == true &&
+        state['verifiedOwned'] == true &&
+        state['canAutoReconnectForDownload'] != false);
 
 Future<bool> enqueueWorks(
   BuildContext context,
@@ -120,7 +124,7 @@ Future<bool> _submit(BuildContext context, Map args) async {
     await account(context);
     if (!context.mounted || !canDownload(snapshot.value)) return false;
   }
-  if (blockUnverified(context)) return false;
+  if (blockUnverified(context, allowOfflineCachedOwnership: true)) return false;
   try {
     final count = await channel.invokeMethod<int>('download', args);
     if (context.mounted) {
@@ -385,6 +389,7 @@ class _DownloadRow extends StatelessWidget {
     final progress = downloadProgress(row);
     final speed = row['bytesPerSecond'] as int? ?? 0;
     final route = row['route'] as String? ?? '';
+    final routeLabel = route == '系统 VPN' ? '$route（直连下载可能更快哦）' : route;
     final transferring =
         progress != null &&
         progress < 1 &&
@@ -492,10 +497,10 @@ class _DownloadRow extends StatelessWidget {
                             style: detailStyle,
                           ),
                         ),
-                      if (route.isNotEmpty)
+                      if (routeLabel.isNotEmpty)
                         Flexible(
                           child: Text(
-                            route,
+                            routeLabel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: detailStyle.copyWith(

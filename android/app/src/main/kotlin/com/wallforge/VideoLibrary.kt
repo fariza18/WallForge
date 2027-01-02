@@ -30,7 +30,7 @@ class VideoLibrary private constructor(
 
     companion object {
         private val coversLock = Any()
-        private val extensions = setOf("mp4", "webm", "m4v", "mkv", "mov")
+        internal val extensions = setOf("mp4", "webm", "m4v", "mkv", "mov")
         fun validId(id: String) = id.matches(Regex("[1-9][0-9]{0,18}")) && id.toLongOrNull() != null
         fun videoName(json: String): String {
             val project = JSONObject(json.removePrefix("\uFEFF"))
@@ -113,7 +113,16 @@ class VideoLibrary private constructor(
                 synchronized(coversLock) {
                     if (!contains(id) && !SceneLibrary(externalFiles, true, downloadFolder).contains(id) &&
                         !WebLibrary(externalFiles, true).contains(id)) return null
-                    Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    try {
+                        Files.move(
+                            temp.toPath(),
+                            target.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
                 }
                 target.absolutePath
             } finally {

@@ -8,6 +8,7 @@ import 'src/licenses_page.dart';
 import 'src/services/app_log.dart';
 import 'src/services/bridge.dart';
 import 'src/theme.dart';
+import 'src/wallpaper_recovery.dart';
 import 'src/workshop_home_page.dart';
 
 export 'src/workshop_home_page.dart' show WorkshopHomePage;
@@ -73,9 +74,11 @@ class WallForgeApp extends StatelessWidget {
       },
       home: UsageNoticeGate(
         accepted: accepted,
-        child: WorkshopHomePage(
-          saved: saved,
-          initialBrowseSource: initialBrowseSource,
+        child: WallpaperRecoveryHost(
+          child: WorkshopHomePage(
+            saved: saved,
+            initialBrowseSource: initialBrowseSource,
+          ),
         ),
       ),
     ),

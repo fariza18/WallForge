@@ -63,7 +63,7 @@ class _BrowseSortDropdownState extends State<BrowseSortDropdown> {
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: 6,
-              vertical: widget.compact ? 8 : 11,
+              vertical: widget.compact ? 4 : 6,
             ),
             child: widget.iconOnly
                 ? SizedBox(
@@ -164,10 +164,8 @@ class _SortDropdownRoute extends PopupRoute<int> {
       screen.height,
     );
     final top = (anchor.bottom + 6).clamp(minTop, maxTop);
-    final maxHeight = (screen.height - padding.bottom - top - margin).clamp(
-      120.0,
-      380.0,
-    );
+    final availableHeight = screen.height - padding.bottom - top - margin;
+    final maxHeight = availableHeight < 120.0 ? 120.0 : availableHeight;
     final minRight = padding.right + margin;
     final maxRight = (screen.width - padding.left - maxMenuWidth - margin)
         .clamp(minRight, screen.width);

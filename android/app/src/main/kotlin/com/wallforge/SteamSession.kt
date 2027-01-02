@@ -5,6 +5,7 @@ import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.CAuthentication_BeginAuthSessionViaQR_Response
 import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.networking.steam3.IConnectionFactory
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetUserFiles_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_QueryFiles_Request
 import `in`.dragonbra.javasteam.rpc.service.PublishedFile
 import `in`.dragonbra.javasteam.steam.authentication.*
@@ -38,6 +39,7 @@ class SteamSession(
     val published get() = link.published
     @Volatile private var challenge: SteamGuard? = null
     val guardKind get() = challenge?.codeKind
+    val steamId get() = client.steamID?.convertToUInt64()?.toString()
     fun guard(code: String) = challenge?.submit(code) == true
     val ready get() = link.state.online && client.isConnected && scope.isActive
     val endpoint get() = link.server?.let { "${it.host}:${it.port}" }
@@ -313,11 +315,34 @@ class SteamSession(
 
     suspend fun subscriptions(page: Int, byUpdate: Boolean): Map<String, Any> {
         val id = client.steamID?.convertToUInt64() ?: throw UserFailure("请先登录 Steam")
-        val request = subscriptionQuery(id, page, byUpdate)
+        return userWorkshopFiles(subscriptionQuery(id, page, byUpdate), "Steam 暂时无法提供订阅列表")
+    }
+
+    suspend fun authorWorkshop(steamId: Long, page: Int, perPage: Int = 30): Map<String, Any> =
+        userWorkshopFiles(authorFilesQuery(steamId, page, perPage), "Steam 暂时无法提供作者作品")
+
+    private suspend fun userWorkshopFiles(
+        request: CPublishedFile_GetUserFiles_Request,
+        error: String,
+    ): Map<String, Any> {
         val result = published.getUserFiles(request).await()
-        result.result.requireSuccess("Steam 暂时无法提供订阅列表")
+        result.result.requireSuccess(error)
         val data = result.body
         return workshopPage(data.publishedfiledetailsList, data.total, request.numperpage)
+    }
+
+    suspend fun workshopDescription(id: Long): String? {
+        if (!ready) throw SteamLinkLost("Steam 工坊连接已断开")
+        val response = published.getDetails(workshopDetailsQuery(id)).await()
+        response.result.requireSuccess("Steam 暂时无法提供作品详情")
+        return workshopDescriptionFromDetails(id, response.body.publishedfiledetailsList)
+    }
+
+    suspend fun workshopRating(id: Long): Map<String, Any>? {
+        if (!ready) throw SteamLinkLost("Steam 工坊连接已断开")
+        val response = published.getDetails(workshopRatingQuery(id)).await()
+        response.result.requireSuccess("Steam 暂时无法提供作品评分")
+        return workshopRatingFromDetails(id, response.body.publishedfiledetailsList)?.toMap()
     }
 }
 

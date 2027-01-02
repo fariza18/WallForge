@@ -9,6 +9,37 @@ import 'log_page.dart';
 import 'services/app_update.dart';
 import 'services/bridge.dart';
 
+bool isDebugAppVersion(String? version) {
+  if (version == null) return false;
+  final head = version.split(RegExp(r'[(\+]')).first.trim().toLowerCase();
+  return head.endsWith('-debug');
+}
+
+class _DebugVersionBadge extends StatelessWidget {
+  const _DebugVersionBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.tertiaryContainer,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        'Debug',
+        style: TextStyle(
+          color: colors.onTertiaryContainer,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          height: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
 class NewVersionBadge extends StatelessWidget {
   const NewVersionBadge({super.key});
 
@@ -279,41 +310,47 @@ class _AboutPageState extends State<AboutPage> {
                       final hasNew = update?.hasUpdate == true;
                       return FutureBuilder<String?>(
                         future: _version,
-                        builder: (context, snap) => ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 4,
-                          ),
-                          leading: Icon(
-                            Icons.system_update_outlined,
-                            size: 22,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          title: Row(
-                            children: [
-                              const Text('版本'),
-                              if (hasNew) ...[
-                                const SizedBox(width: 8),
-                                const NewVersionBadge(),
+                        builder: (context, snap) {
+                          final isDebug = isDebugAppVersion(snap.data);
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
+                            ),
+                            leading: Icon(
+                              Icons.system_update_outlined,
+                              size: 22,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            title: Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                const Text('版本'),
+                                if (isDebug) const _DebugVersionBadge(),
+                                if (hasNew) const NewVersionBadge(),
                               ],
-                            ],
-                          ),
-                          subtitle: Text(
-                            snap.data != null ? '轻幕 ${snap.data}' : '点击检查更新',
-                          ),
-                          trailing: _checking
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
+                            ),
+                            subtitle: Text(
+                              snap.data != null
+                                  ? '轻幕 ${snap.data}'
+                                  : '点击检查更新',
+                            ),
+                            trailing: _checking
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: colors.onSurfaceVariant,
                                   ),
-                                )
-                              : Icon(
-                                  Icons.chevron_right_rounded,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                          onTap: _onVersionTap,
-                        ),
+                            onTap: _onVersionTap,
+                          );
+                        },
                       );
                     },
                   ),

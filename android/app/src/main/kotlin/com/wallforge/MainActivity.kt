@@ -3,6 +3,7 @@ package com.wallforge
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,15 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
+
+internal fun shouldRequestNotificationPermission(apiLevel: Int, granted: Boolean, alreadyRequested: Boolean) =
+    apiLevel >= 33 && !granted && !alreadyRequested
+
+private const val NOTIFICATION_PERMISSION_REQUEST = 4318
+private val workshopQueries = setOf(
+    "workshopQuery", "workshopSubscriptions", "workshopDescription", "workshopAuthorFiles", "workshopItemRating",
+)
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var listener: EventChannel.EventSink? = null
@@ -52,10 +62,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onResume() {
         super.onResume()
+        RuntimeState.onHostResumed(applicationContext)
         wallpaperPicker.onHostResumed()
     }
 
     override fun onPause() {
+        RuntimeState.onHostPaused()
         wallpaperPicker.onHostPaused()
         super.onPause()
     }
@@ -135,7 +147,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         RuntimeState.scope.launch {
             val error = try {
-                withContext(Dispatchers.IO) { DownloadFolder(applicationContext).select(tree) }
+                RuntimeState.folderLock.withLock {
+                    withContext(Dispatchers.IO) { DownloadFolder(applicationContext).select(tree) }
+                }
                 AppLog.record(Event.CHOOSE_FOLDER)
                 null
             } catch (e: Exception) {
@@ -159,6 +173,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     @Suppress("DEPRECATION")
     private fun chooseFolder(result: MethodChannel.Result) {
+        if (RuntimeState.scanningDownloads) throw UserFailure("请等待扫描完成")
         if (RuntimeState.busy) throw UserFailure("请先完成或取消当前下载")
         if (folderPicker != null) return result.success(false)
         try {
@@ -170,6 +185,23 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             throw UserFailure("系统文件夹选择器不可用")
         }
     }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        val preferences = getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
+        val alreadyRequested = preferences.getBoolean("requested", false)
+        if (!shouldRequestNotificationPermission(
+                Build.VERSION.SDK_INT,
+                granted = false,
+                alreadyRequested = alreadyRequested,
+            )
+        ) return
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+        preferences.edit().putBoolean("requested", true).apply()
+    }
+
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         val app = applicationContext
         val runtime = RuntimeState
@@ -194,6 +226,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     return@launch
                 }
                 val value: Any? = when(call.method) {
+                    "requestNotificationPermission" -> {
+                        requestNotificationPermissionOnce()
+                        null
+                    }
                     "usageNotice" -> {
                         val revision = requireNotNull(call.argument<Int>("revision"))
                         val accept = call.argument<Boolean>("accept") == true
@@ -205,7 +241,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (accepted) {
                             runtime.restore(app)
                             runtime.scope.launch(Dispatchers.IO) {
-                                runCatching { DownloadFolder(app).restore() }
+                                runCatching { runtime.folderLock.withLock { DownloadFolder(app).restore() } }
                                     .onFailure { AppLog.record(Event.FOLDER, it) }
                             }
                         }
@@ -234,6 +270,43 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 mapOf("type" to it.kind, "id" to it.id, "path" to it.video?.path)
                             }
                         }
+                    "wallpaperRecoveryGet" -> if (wallpaperPicker.isPending || webPreviewResult != null) emptyList()
+                        else withContext(Dispatchers.IO) {
+                            val targets = WallpaperTargets(app)
+                            targets.recoverable().map { item ->
+                                mapOf(
+                                    "type" to item.choice.kind,
+                                    "id" to item.choice.id,
+                                    "title" to targets.recoveryTitle(item.choice),
+                                    "screens" to item.screens,
+                                )
+                            }
+                        }
+                    "wallpaperRecoveryIgnoreGet" -> app.getSharedPreferences("wallpaper_recovery", Context.MODE_PRIVATE)
+                        .getString("ignored_signature", null)
+                    "wallpaperRecoveryIgnoreSet" -> {
+                        val signature = call.argument<String>("signature")?.takeIf(String::isNotEmpty)
+                            ?: throw UserFailure("恢复状态无效")
+                        app.getSharedPreferences("wallpaper_recovery", Context.MODE_PRIVATE)
+                            .edit().putString("ignored_signature", signature).apply()
+                        Unit
+                    }
+                    "wallpaperRecoveryIgnoreClear" -> {
+                        app.getSharedPreferences("wallpaper_recovery", Context.MODE_PRIVATE)
+                            .edit().remove("ignored_signature").apply()
+                        Unit
+                    }
+                    "wallpaperRecoveryOpen" -> {
+                        val screens = call.argument<Int>("screens")?.takeIf { it in 1..BOTH_SCREENS }
+                            ?: throw UserFailure("壁纸目标无效")
+                        val item = withContext(Dispatchers.IO) { WallpaperTargets(app).recovery(screens) }
+                        if (item == null) true else {
+                            if (wallpaperPicker.open(item.choice) { applied ->
+                                result.success(applied)
+                            }) return@launch
+                            false
+                        }
+                    }
                     "wallpaperVideoGet" -> videoWallpaper.get(call)
                     "wallpaperVideoSet" -> videoWallpaper.set(call)
                     "wallpaperVideoUpdate" -> videoWallpaper.update(call)
@@ -249,10 +322,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else withContext(Dispatchers.IO) { VideoLibrary(app).saveCover(id, path) }
                     }
                     "downloadFolderGet" -> withContext(Dispatchers.IO) { DownloadFolder(app).name() }
+                    "downloadFolderScan" -> {
+                        if (folderPicker != null) throw UserFailure("请先完成文件夹选择")
+                        runtime.scanFolder(app)
+                    }
                     "downloadFolderChoose" -> return@launch chooseFolder(result)
                     "downloadFolderReset" -> {
-                        if (runtime.busy || folderPicker != null) throw UserFailure("请先结束当前操作")
-                        withContext(Dispatchers.IO) { DownloadFolder(app).reset() }
+                        if (runtime.busy || runtime.scanningDownloads || folderPicker != null) throw UserFailure("请先结束当前操作")
+                        runtime.folderLock.withLock {
+                            withContext(Dispatchers.IO) { DownloadFolder(app).reset() }
+                        }
                     }
                     "deleteVideo" -> runtime.deleteItem(
                         app, "video", call.argument<String>("id").orEmpty(),
@@ -290,12 +369,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             .putString("sort", call.argument<String>("sort")).apply()
                         Unit
                     }
+                    "localFavorites" -> {
+                        val store = LocalFavorites.open(app)
+                        val id = call.argument<String>("id")
+                        if (id == null) store.ids() else store.setSaved(id, call.argument<Boolean>("saved") == true)
+                    }
+                    "localFavoriteCacheGet" -> LocalFavorites.open(app).cached()
+                    "localFavoriteCachePut" -> LocalFavorites.open(app).merge(call.argument<Map<*, *>>("items").orEmpty())
                     "layoutGet" -> {
                         val prefs = app.getSharedPreferences("browse_layout", Context.MODE_PRIVATE)
                         mapOf(
                             "orientation" to (prefs.getString("orientation", "system") ?: "system"),
                             "portraitColumns" to prefs.getInt("portrait_columns", 3),
                             "landscapeColumns" to prefs.getInt("landscape_columns", 4),
+                            "subscriptionsGrid" to prefs.getBoolean("subscriptions_grid", false),
                             "browseMode" to (prefs.getString("browse_mode", "infinite") ?: "infinite"),
                         )
                     }
@@ -321,6 +408,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             .putString("orientation", orientation)
                             .putInt("portrait_columns", columns!!)
                             .putInt("landscape_columns", landscapeColumns)
+                            .putBoolean("subscriptions_grid", call.argument<Boolean>("subscriptionsGrid") == true)
                             .putString("browse_mode", browseMode)
                             .apply()
                         Unit
@@ -345,15 +433,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         } else null
                         withSteamAccount { it.subscription(id, desired) }
                     }
-                    "workshopQuery", "workshopSubscriptions" -> {
-                        val id = call.argument<Int>("requestId")!!
+                    in workshopQueries -> {
+                        val id = call.argument<Int>("requestId") ?: throw UserFailure("工坊请求无效")
                         queries[id] = coroutineContext.job
                         try {
-                            if (call.method == "workshopSubscriptions") {
-                                val page = call.argument<Int>("page")!!
-                                val byUpdate = call.argument<Boolean>("byUpdate") == true
-                                withSteamAccount { it.subscriptions(page, byUpdate) }
-                            } else queryWorkshop(call)
+                            when (call.method) {
+                                "workshopSubscriptions" -> {
+                                    val page = call.argument<Int>("page")!!
+                                    val byUpdate = call.argument<Boolean>("byUpdate") == true
+                                    withSteamAccount { it.subscriptions(page, byUpdate) }
+                                }
+                                "workshopDescription" -> queryWorkshopDescription(call)
+                                "workshopAuthorFiles" -> queryAuthorFiles(call)
+                                "workshopItemRating" -> {
+                                    val itemId = call.argument<String>("id")?.toLongOrNull()?.takeIf { it > 0 }
+                                        ?: throw UserFailure("作品 ID 无效")
+                                    RuntimeState.queryWorkshopRating(app, itemId)
+                                }
+                                else -> queryWorkshop(call)
+                            }
                         } finally {
                             queries.remove(id, coroutineContext.job)
                         }
@@ -373,8 +471,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     "download" -> {
                         runtime.awaitRestoration()
-                        runtime.verifiedSession()
-                        if (folderPicker != null) throw UserFailure("请先完成文件夹选择")
+                        runtime.requireDownloadOwnership()
+                        if (runtime.scanningDownloads || folderPicker != null) throw UserFailure("请先完成文件夹操作")
                         val resumeAll = call.argument<Boolean>("resumeAll") == true
                         val resume = call.argument<Boolean>("resume") == true
                         val start = !runtime.busy
@@ -410,8 +508,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                         if (start && count > 0) {
                             try {
-                                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0)
-                                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+                                requestNotificationPermissionOnce()
                                 app.startForegroundService(Intent(app, DownloadService::class.java))
                             } catch (e: Exception) {
                                 runtime.queue.stop()
@@ -486,12 +583,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 AppLog.operation(call, started, value)
                 result.success(if(value == Unit) null else value)
             } catch(e: Exception) {
-                if (!isActive && (call.method == "workshopQuery" || call.method == "workshopSubscriptions")) {
+                if (!isActive && call.method in workshopQueries) {
                     return@launch result.success(null)
                 }
                 AppLog.operation(call, started, error = e)
                 result.error(
-                    if (call.method == "workshopQuery" && e is SteamLinkLost) "WORKSHOP_NETWORK" else "FAILED",
+                    if (e is SteamLinkLost && call.method in workshopQueries && call.method != "workshopSubscriptions")
+                        "WORKSHOP_NETWORK" else "FAILED",
                     (e as? UserFailure)?.message ?: "操作失败，请检查网络后重试",
                     null,
                 )
@@ -528,5 +626,32 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
         return RuntimeState.queryAnonymousWorkshop(app, request)
+    }
+
+    private suspend fun queryWorkshopDescription(call: MethodCall): String? {
+        val itemId = call.argument<String>("id")?.toLongOrNull()?.takeIf { it > 0 }
+            ?: throw UserFailure("作品 ID 无效")
+        val app = applicationContext
+        val existing = RuntimeState.session?.takeIf { it.ready }
+        if (existing != null) {
+            return withContext(Dispatchers.IO) {
+                steamRequest(existing::ready) {
+                    withTimeout(10000) { existing.workshopDescription(itemId) }
+                }
+            }
+        }
+        return RuntimeState.queryAnonymousWorkshopDescription(app, itemId)
+    }
+
+    private suspend fun queryAuthorFiles(call: MethodCall): Map<String, Any> {
+        val (steamId, page, perPage) = authorFilesArguments((call.arguments as? Map<*, *>).orEmpty())
+        val session = RuntimeState.session?.takeIf { it.ready } ?: throw SteamLinkLost("请先登录 Steam")
+        val result = withContext(Dispatchers.IO) {
+            steamRequest(session::ready) {
+                withTimeout(30000) { session.authorWorkshop(steamId, page, perPage) }
+            }
+        }
+        if (RuntimeState.session !== session || !session.ready) throw SteamLinkLost("Steam 连接已变更，请重试")
+        return result
     }
 }

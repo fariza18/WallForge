@@ -81,6 +81,12 @@ internal class SpeedMonitor {
     private var previous = 0L
     @Volatile var baseline = 0L
 
+    fun reset(initial: Long = 0L) {
+        baseline = initial
+        previous = 0L
+        slowWindows = 0
+    }
+
     fun sample(speed: Long, online: Boolean): Boolean {
         if (!online) {
             previous = 0
@@ -114,16 +120,19 @@ internal suspend fun Client.readManifest(
 }
 
 internal class VideoDownload(
-    private val session: SteamSession,
+    session: SteamSession,
     private val task: DownloadTask,
     private val networkHandle: () -> Long?,
+    private val reconnectSession: suspend (SteamSession) -> SteamSession? = { null },
 ) {
     private companion object { val history = RouteHistory() }
-    private val content = session.client.getHandler<SteamContent>()!!
+    @Volatile private var activeSession = session
+    private val reconnectMutex = Mutex()
     private val details = if (BuildConfig.TRANSFER_LOGS) TransferTrace { AppLog.transfer(task.number, it) } else null
     // The manifest budget starts at the first CDN request, after Steam authorization.
     private val requests by lazy { ContentFetch(task::log, labels = task.labels, authorize = ::authorizeNode) }
     @Volatile private var nodes: ContentNodes = ContentNodes()
+    @Volatile private var activeRouting: DownloadRouting? = null
     private lateinit var key: ByteArray
     private val monitor = SpeedMonitor()
     private val stats = ConnectionStats()
@@ -136,10 +145,13 @@ internal class VideoDownload(
         stage: ContentStage,
     ) = DownloadRouting(
         scope, servers, http, networkHandle, history, monitor, task.labels, task::log, details,
-    ) { resourceNodes -> requests.preAuthorizeLocal(resourceNodes, stage) }
+        preAuthorize = { resourceNodes -> requests.preAuthorizeLocal(resourceNodes, stage) },
+        prepareLocal = ::prepareLocalSession,
+    ).also { activeRouting = it }
 
     fun sampleDetails(speed: Long, received: Long, written: Long, network: Network) {
         details?.sample(speed, received, written, network, task.message, networkHandle())
+        activeRouting?.onNetworkSample(network)
     }
 
     fun sampleSpeed(speed: Long, network: Network) {
@@ -159,11 +171,33 @@ internal class VideoDownload(
     @Volatile private var lastNode: NodeLabel? = null
     val source get() = lastNode
 
+    private suspend fun prepareLocalSession(forceReconnect: Boolean = false): Boolean {
+        if (!forceReconnect && activeSession.ready) return true
+        return try {
+            withTimeoutOrNull(15_000L) {
+                reconnectMutex.withLock {
+                    if (!forceReconnect && activeSession.ready) return@withLock activeSession
+                    val refreshed = reconnectSession(activeSession) ?: return@withLock null
+                    activeSession = refreshed
+                    refreshed
+                }
+            }?.ready == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep ongoing HTTPS transfer alive; RuntimeState.refreshProfile already pauses on ownership loss.
+            false
+        }
+    }
+
     private suspend fun authorizeNode(host: String): NodeGrant {
-        if (!session.ready) throw SteamLinkLost("Steam 连接已断开，请重试下载")
+        val current = activeSession
+        if (!current.ready) throw SteamLinkLost("Steam 连接已断开，请重试下载")
         val start = System.nanoTime()
-        val auth = steamRequest(session::ready) {
-            coroutineScope { content.getCDNAuthToken(APP_ID, APP_ID, host, this).await() }
+        val auth = steamRequest(current::ready) {
+            coroutineScope {
+                current.client.getHandler<SteamContent>()!!.getCDNAuthToken(APP_ID, APP_ID, host, this).await()
+            }
         }
         details?.log("节点授权 ${EndpointNames.host(host)} 结果=${auth.result} 有凭据=${auth.token.isNotEmpty()} " +
             "剩余秒=${(auth.expiration.time - System.currentTimeMillis()) / 1000} ${elapsedMs(start)}ms")
@@ -173,26 +207,27 @@ internal class VideoDownload(
     }
 
     private suspend fun authorize(id: Long): Authorization = coroutineScope {
-        if (!session.ready) throw SteamLinkLost("Steam 已断开，请重试下载")
+        val current = activeSession
+        if (!current.ready) throw SteamLinkLost("Steam 已断开，请重试下载")
         var start = System.nanoTime()
         val request = CPublishedFile_GetDetails_Request.newBuilder().setAppid(APP_ID).addPublishedfileids(id).build()
-        val response = session.published.getDetails(request).await()
+        val response = current.published.getDetails(request).await()
         val item = response.body.publishedfiledetailsList.singleOrNull()
         details?.log("查询作品 ${elapsedMs(start)}ms 结果=${response.result} 条目结果=${item?.result}")
         response.result.requireSuccess("Steam 获取作品信息失败")
         if (item == null || item.result != 1 || item.consumerAppid != APP_ID ||
             item.publishedfileid != id || item.banned || item.hcontentFile == 0L) throw UserFailure("作品不可用，请检查可见性")
         start = System.nanoTime()
-        val access = session.client.getHandler<SteamApps>()!!.getDepotDecryptionKey(APP_ID, APP_ID).await()
+        val access = current.client.getHandler<SteamApps>()!!.getDepotDecryptionKey(APP_ID, APP_ID).await()
         details?.log("获取解密授权 ${elapsedMs(start)}ms 结果=${access.result}")
         access.result.requireSuccess("Steam 下载授权失败")
         key = access.depotKey
         start = System.nanoTime()
-        val code = content.getManifestRequestCode(APP_ID, APP_ID, item.hcontentFile, parentScope = this).await()
+        val code = current.client.getHandler<SteamContent>()!!.getManifestRequestCode(APP_ID, APP_ID, item.hcontentFile, parentScope = this).await()
         details?.log("申请清单请求码 ${elapsedMs(start)}ms 有请求码=${code != 0L}")
         if (code == 0L) throw UserFailure("Steam 没有授权此作品清单")
         start = System.nanoTime()
-        val servers = content.getServersForSteamPipe(maxNumServers = 60, parentScope = this).await()
+        val servers = current.client.getHandler<SteamContent>()!!.getServersForSteamPipe(maxNumServers = 60, parentScope = this).await()
         details?.log("节点目录 ${elapsedMs(start)}ms 返回=${servers.size}")
         Authorization(item.hcontentFile, code.toULong(), servers)
     }
@@ -273,7 +308,7 @@ internal class VideoDownload(
         report: suspend (Long, Long) -> Unit,
     ) = coroutineScope {
         val started = System.nanoTime()
-        val auth = steamRequest(session::ready) { withTimeout(30000) { authorize(id.toLong()) } }
+        val auth = steamRequest({ activeSession.ready }) { withTimeout(30000) { authorize(id.toLong()) } }
         task.log(Diagnostic(Event.AUTHORIZED, ms = elapsedMs(started)))
         status("正在获取场景清单")
         nodes = contentRoutes(auth.servers).metadataNodes()
@@ -352,6 +387,7 @@ internal class VideoDownload(
                 }
             }
         } finally {
+            activeRouting = null
             routing.close()
             endpoints.close()
             resourceHttp.connectionPool.evictAll()
@@ -364,7 +400,7 @@ internal class VideoDownload(
     suspend fun runWeb(
         id: String, folder: File, status: suspend (String) -> Unit, report: suspend (Long, Long) -> Unit,
     ) = coroutineScope {
-        val auth = steamRequest(session::ready) { withTimeout(30000) { authorize(id.toLong()) } }
+        val auth = steamRequest({ activeSession.ready }) { withTimeout(30000) { authorize(id.toLong()) } }
         status("正在获取网页清单")
         nodes = contentRoutes(auth.servers).metadataNodes()
         if (nodes.size == 0) throw ContentNodeUnavailable("没有可用的 HTTPS 网页节点")
@@ -453,6 +489,7 @@ internal class VideoDownload(
                 task.log(Diagnostic(Event.WEB_DOWNLOADED, count = files.size, total = total))
             }
         } finally {
+            activeRouting = null
             routing.close()
             endpoints.close()
             resourceHttp.connectionPool.evictAll()
@@ -496,9 +533,9 @@ internal class VideoDownload(
         report: suspend (Long, Long) -> Unit,
     ) = coroutineScope {
         val started = System.nanoTime()
-        details?.log("开始下载 D3 真实地址=${BuildConfig.PRIVATE_NAMES} Steam在线=${session.ready}")
+        details?.log("开始下载 D3 真实地址=${BuildConfig.PRIVATE_NAMES} Steam在线=${activeSession.ready}")
         val auth = try {
-            steamRequest(session::ready) { withTimeout(30000) { authorize(id.toLong()) } }
+            steamRequest({ activeSession.ready }) { withTimeout(30000) { authorize(id.toLong()) } }
         } catch (error: Exception) {
             details?.log("下载授权中止 ${elapsedMs(started)}ms ${TransferTrace.failure(error)}")
             throw error
@@ -512,7 +549,7 @@ internal class VideoDownload(
             nodes = contentRoutes(auth.servers).metadataNodes()
             val metadataHttp = contentHttp(video = false, candidates = nodes.size, details = details)
             val video = try { Client(cdnSteamClient(metadataHttp)).use { client ->
-                steamRequest(session::ready) {
+                steamRequest({ activeSession.ready }) {
                     withTimeoutOrNull(35000) { readProject(client, auth, folder, status) }
                         ?: throw ContentNodeUnavailable("读取文件清单或作品描述超时")
                 }
@@ -548,6 +585,7 @@ internal class VideoDownload(
             details?.log("传输中止 ${TransferTrace.failure(error)}")
             throw error
         } finally {
+            activeRouting = null
             routing.close()
             details?.log("传输结束 收=${stats.bytes}B 已写=${task.written}B 耗时=${elapsedMs(started)}ms")
             endpoints.close()
